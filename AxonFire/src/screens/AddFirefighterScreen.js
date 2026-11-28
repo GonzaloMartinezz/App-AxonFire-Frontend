@@ -1,18 +1,18 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   ScrollView,
   View,
   Text,
   TextInput,
   TouchableOpacity,
-  StyleSheet,
   ActivityIndicator,
   Alert,
   SafeAreaView,
   KeyboardAvoidingView,
   Platform,
-  FlatList
+  FlatList,
 } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
@@ -20,54 +20,22 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
 import { API_BASE_URL } from '../config/api';
 import { styles } from '../styles/AddFirefighterScreenStyles';
+import {
+  DEFAULT_RANGOS,
+  getRangoColor,
+  loadPersonnel,
+  loadRangos,
+} from '../utils/personnelHelpers';
 
-async function loadPersonnel(token) {
-  let remote = [];
-  try {
-    const response = await fetch(`${API_BASE_URL}/usuarios/bomberos`, {
-      headers: {
-        'Authorization': `Bearer ${token}`
-      }
-    });
-    if (response.ok) {
-      const data = await response.json();
-      remote = Array.isArray(data) ? data : [];
-    }
-  } catch (err) {
-    console.log('Error loading personnel from server:', err);
-  }
-
-  // Load from local storage
-  let local = [];
-  try {
-    const stored = await AsyncStorage.getItem('local_firefighters');
-    if (stored) local = JSON.parse(stored);
-  } catch (e) {
-    console.log('Error reading local firefighters:', e);
-  }
-
-  // If remote is empty, use mock list
-  if (remote.length === 0) {
-    remote = [
-      { id: 'b1', nombre: 'ROBERTO', apellido: 'MENDOZA', rangoBombero: { nombre_rol: 'CAPITÁN' } },
-      { id: 'b2', nombre: 'JORGE', apellido: 'ESPINOZA', rangoBombero: { nombre_rol: 'SARGENTO' } },
-      { id: 'b3', nombre: 'LAURA', apellido: 'TORRES', rangoBombero: { nombre_rol: 'TENIENTE' } },
-      { id: 'b4', nombre: 'FERNANDO', apellido: 'GOMEZ', rangoBombero: { nombre_rol: 'BOMBERO' } }
-    ];
-  }
-
-  // Merge local and remote
-  const all = [...remote];
-  local.forEach(l => {
-    if (!all.some(r => r.id === l.id || (r.nombre?.toLowerCase() === l.nombre?.toLowerCase() && r.apellido?.toLowerCase() === l.apellido?.toLowerCase()))) {
-      all.push(l);
-    }
-  });
-
-  return all;
-}
-
-const InputField = ({ label, placeholder, value, onChangeText, keyboardType = 'default', secureTextEntry }) => (
+const InputField = ({
+  label,
+  placeholder,
+  value,
+  onChangeText,
+  keyboardType = 'default',
+  secureTextEntry,
+  autoCapitalize = 'words',
+}) => (
   <View style={styles.inputGroup}>
     <Text style={styles.label}>{label}</Text>
     <View style={styles.inputWrapper}>
@@ -78,14 +46,14 @@ const InputField = ({ label, placeholder, value, onChangeText, keyboardType = 'd
         value={value}
         onChangeText={onChangeText}
         keyboardType={keyboardType}
-        autoCapitalize="words"
+        autoCapitalize={autoCapitalize}
         secureTextEntry={secureTextEntry}
       />
     </View>
   </View>
 );
 
-const DropdownField = ({ label, value, options, onSelect }) => (
+const DropdownField = ({ label, value, onSelect }) => (
   <View style={styles.inputGroup}>
     <Text style={styles.label}>{label}</Text>
     <TouchableOpacity style={styles.dropdownWrapper} onPress={() => onSelect()}>
@@ -101,22 +69,29 @@ export default function AddFirefighterScreen({ navigation }) {
   const [formData, setFormData] = useState({
     nombre_usuario: '',
     password: '',
+    rol: 'USER',
     bombero: {
       nombre: '',
       apellido: '',
-      rango: ''
-    }
+      rango: '',
+    },
   });
+  const [rangosDisponibles, setRangosDisponibles] = useState(DEFAULT_RANGOS);
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [showRangoPicker, setShowRangoPicker] = useState(false);
   const [firefighters, setFirefighters] = useState([]);
   const [isFetchingList, setIsFetchingList] = useState(true);
   const [fetchError, setFetchError] = useState(null);
+  const [feedback, setFeedback] = useState(null);
   const insets = useSafeAreaInsets();
   const { token, logout } = useAuth();
 
   const handleLogout = () => {
+    if (Platform.OS === 'web') {
+      logout();
+      return;
+    }
     Alert.alert(
       'Cerrar Sesión',
       '¿Estás seguro que deseas cerrar sesión?',
@@ -127,125 +102,131 @@ export default function AddFirefighterScreen({ navigation }) {
     );
   };
 
-  const rangosDisponibles = [
-    { id: 'CAD', nombre: 'CADETE' },
-    { id: 'BOM', nombre: 'BOMBERO' },
-    { id: 'OFI', nombre: 'OFICIAL' }
-  ];
-
-  useEffect(() => {
-    fetchFirefighters();
-  }, []);
-
-  const fetchFirefighters = async () => {
+  const fetchFirefighters = useCallback(async () => {
     setIsFetchingList(true);
     setFetchError(null);
     try {
-      const data = await loadPersonnel(token);
+      const [data, rangos] = await Promise.all([loadPersonnel(token), loadRangos(token)]);
       setFirefighters(data);
+      setRangosDisponibles(rangos);
     } catch (error) {
       setFetchError(error.message);
     } finally {
       setIsFetchingList(false);
     }
-  };
+  }, [token]);
+
+  useFocusEffect(
+    useCallback(() => {
+      fetchFirefighters();
+    }, [fetchFirefighters])
+  );
 
   const updateForm = (key, value) => {
     if (key in formData.bombero) {
-      setFormData({ ...formData, bombero: { ...formData.bombero, [key]: value } });
+      setFormData((prev) => ({ ...prev, bombero: { ...prev.bombero, [key]: value } }));
     } else {
-      setFormData({ ...formData, [key]: value });
+      setFormData((prev) => ({ ...prev, [key]: value }));
+    }
+  };
+
+  const notifyFeedback = (type, message) => {
+    setFeedback({ type, message });
+    if (Platform.OS !== 'web') {
+      Alert.alert(type === 'success' ? 'Éxito' : 'Error', message);
     }
   };
 
   const submitFirefighterData = async () => {
-    const { nombre_usuario, password, bombero } = formData;
-    if (!nombre_usuario || !password || !bombero.nombre || !bombero.apellido || !bombero.rango) {
-      Alert.alert('Error', 'Por favor completa todos los campos operativos.');
+    const { nombre_usuario, password, rol, bombero } = formData;
+    const trimmedUser = nombre_usuario.trim();
+    const trimmedNombre = bombero.nombre.trim();
+    const trimmedApellido = bombero.apellido.trim();
+
+    if (!trimmedUser || !password || !trimmedNombre || !trimmedApellido || !bombero.rango) {
+      notifyFeedback('error', 'Por favor completa todos los campos operativos.');
       return;
     }
 
+    setFeedback(null);
     setIsLoading(true);
 
     try {
+      let savedInBackend = false;
+
       try {
         const response = await fetch(`${API_BASE_URL}/usuarios/crear`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
+            Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({
-            nombre_usuario,
+            nombre_usuario: trimmedUser,
             password,
-            rol: 'USER',
+            rol: rol || 'USER',
             bombero: {
-              nombre: bombero.nombre,
-              apellido: bombero.apellido,
-              rango: bombero.rango
-            }
+              nombre: trimmedNombre,
+              apellido: trimmedApellido,
+              rango: bombero.rango,
+            },
           }),
         });
-      } catch (err) {
-        console.log('Error registering firefighter to backend, using local fallback:', err);
-      }
 
-      // Save locally to AsyncStorage
-      try {
+        const resData = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(resData.error || resData.message || 'No se pudo registrar el personal.');
+        }
+        savedInBackend = true;
+      } catch (err) {
+        const isNetworkError =
+          err instanceof TypeError ||
+          String(err?.message || '').includes('Network') ||
+          String(err?.message || '').includes('Failed to fetch');
+
+        if (!isNetworkError) {
+          throw err;
+        }
+
+        // Offline-only fallback when backend is unreachable
         const localStr = await AsyncStorage.getItem('local_firefighters');
         const localList = localStr ? JSON.parse(localStr) : [];
-
-        // Map rango code to readable rank name
-        const rankNameMap = {
-          'CAD': 'CADETE',
-          'BOM': 'BOMBERO',
-          'OFI': 'OFICIAL'
-        };
+        const selectedRankObj = rangosDisponibles.find((r) => r.id === bombero.rango);
 
         const newFirefighter = {
           id: `local_b_${Date.now()}`,
-          nombre: bombero.nombre.toUpperCase(),
-          apellido: bombero.apellido.toUpperCase(),
+          nombre: trimmedNombre.toUpperCase(),
+          apellido: trimmedApellido.toUpperCase(),
           usuarioId: {
-            nombre_usuario: nombre_usuario.toLowerCase()
+            nombre_usuario: trimmedUser,
+            rol: rol || 'USER',
           },
           rangoBombero: {
-            nombre_rol: rankNameMap[bombero.rango] || bombero.rango
-          }
+            nombre_rol: selectedRankObj?.nombre_rol || bombero.rango,
+          },
         };
 
         localList.push(newFirefighter);
         await AsyncStorage.setItem('local_firefighters', JSON.stringify(localList));
-      } catch (e) {
-        console.log('Error saving local firefighter:', e);
       }
 
-      Alert.alert('Éxito', 'Personal registrado correctamente.');
+      notifyFeedback(
+        'success',
+        savedInBackend
+          ? 'Personal registrado correctamente.'
+          : 'Guardado localmente (sin conexión al servidor).'
+      );
       setFormData({
         nombre_usuario: '',
         password: '',
-        bombero: { nombre: '', apellido: '', rango: '' }
+        rol: 'USER',
+        bombero: { nombre: '', apellido: '', rango: '' },
       });
-      fetchFirefighters();
+      await fetchFirefighters();
     } catch (error) {
-      Alert.alert('Error', error.message || 'No se pudo registrar el personal.');
+      notifyFeedback('error', error.message || 'No se pudo registrar el personal.');
     } finally {
       setIsLoading(false);
-    }
-  };
-
-  const getRangoColor = (rango) => {
-    switch (rango) {
-      case 'CAPITÁN':
-      case 'MAYOR':
-      case 'JEFE DE CUARTEL':
-        return '#fca5a5';
-      case 'TENIENTE':
-      case 'SARGENTO':
-      case 'OFICIAL':
-        return '#fbbf24';
-      default:
-        return '#6ee7b7';
     }
   };
 
@@ -257,7 +238,9 @@ export default function AddFirefighterScreen({ navigation }) {
       </View>
       <View style={styles.firefighterDetails}>
         <View style={styles.nameRow}>
-          <Text style={styles.firefighterName}>{item.nombre} {item.apellido}</Text>
+          <Text style={styles.firefighterName}>
+            {item.nombre} {item.apellido}
+          </Text>
         </View>
         <View style={styles.infoRow}>
           <View style={[styles.rankBadge, { backgroundColor: getRangoColor(item.rangoBombero?.nombre_rol) + '30' }]}>
@@ -265,7 +248,9 @@ export default function AddFirefighterScreen({ navigation }) {
               {item.rangoBombero?.nombre_rol || 'SIN RANGO'}
             </Text>
           </View>
-          <Text style={styles.usernameText}>@{item.usuarioId?.nombre_usuario}</Text>
+          {item.usuarioId?.nombre_usuario ? (
+            <Text style={styles.usernameText}>@{item.usuarioId.nombre_usuario}</Text>
+          ) : null}
         </View>
       </View>
     </View>
@@ -277,7 +262,7 @@ export default function AddFirefighterScreen({ navigation }) {
 
       <View style={[styles.topBar, { paddingTop: insets.top + (Platform.OS === 'android' ? 20 : 10) }]}>
         <View style={styles.topBarLeft}>
-          <TouchableOpacity onPress={() => navigation?.goBack()} style={styles.avatarPlaceholder}>
+          <TouchableOpacity onPress={() => navigation?.goBack()} style={styles.topBarBackBtn}>
             <MaterialCommunityIcons name="arrow-left" size={20} color="#fff" />
           </TouchableOpacity>
           <Text style={styles.topBarTitle}>INDUCCIÓN DE PERSONAL</Text>
@@ -312,6 +297,7 @@ export default function AddFirefighterScreen({ navigation }) {
                 placeholder="IDENTIFICADOR ÚNICO"
                 value={formData.nombre_usuario}
                 onChangeText={(text) => updateForm('nombre_usuario', text)}
+                autoCapitalize="none"
               />
 
               <View style={styles.passwordField}>
@@ -323,6 +309,7 @@ export default function AddFirefighterScreen({ navigation }) {
                     placeholderTextColor="#52525b"
                     value={formData.password}
                     onChangeText={(text) => updateForm('password', text)}
+                    autoCapitalize="none"
                     secureTextEntry={!showPassword}
                   />
                   <TouchableOpacity onPress={() => setShowPassword(!showPassword)}>
@@ -347,7 +334,7 @@ export default function AddFirefighterScreen({ navigation }) {
 
               <DropdownField
                 label="RANGO / JERARQUÍA"
-                value={rangosDisponibles.find(r => r.id === formData.bombero.rango)?.nombre || ''}
+                value={rangosDisponibles.find((r) => r.id === formData.bombero.rango)?.nombre_rol || ''}
                 onSelect={() => setShowRangoPicker(!showRangoPicker)}
               />
 
@@ -362,9 +349,48 @@ export default function AddFirefighterScreen({ navigation }) {
                         setShowRangoPicker(false);
                       }}
                     >
-                      <Text style={styles.pickerOptionText}>{rangoObj.nombre}</Text>
+                      <Text style={styles.pickerOptionText}>{rangoObj.nombre_rol}</Text>
                     </TouchableOpacity>
                   ))}
+                </View>
+              )}
+
+              <Text style={styles.label}>ROL EN EL SISTEMA</Text>
+              <View style={styles.rolRow}>
+                {[
+                  { id: 'USER', label: 'BOMBERO' },
+                  { id: 'ADMIN', label: 'ADMINISTRADOR' },
+                ].map((rolItem) => {
+                  const selected = formData.rol === rolItem.id;
+                  return (
+                    <TouchableOpacity
+                      key={rolItem.id}
+                      style={[styles.rolChip, selected && styles.rolChipSelected]}
+                      onPress={() => updateForm('rol', rolItem.id)}
+                    >
+                      <Text style={[styles.rolChipText, selected && styles.rolChipTextSelected]}>
+                        {rolItem.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              {feedback && (
+                <View
+                  style={[
+                    styles.feedbackBanner,
+                    feedback.type === 'success'
+                      ? styles.feedbackBannerSuccess
+                      : styles.feedbackBannerError,
+                  ]}
+                >
+                  <MaterialCommunityIcons
+                    name={feedback.type === 'success' ? 'check-circle' : 'alert-circle'}
+                    size={16}
+                    color={feedback.type === 'success' ? '#34d399' : '#fca5a5'}
+                  />
+                  <Text style={styles.feedbackText}>{feedback.message}</Text>
                 </View>
               )}
 
@@ -407,7 +433,7 @@ export default function AddFirefighterScreen({ navigation }) {
                 <FlatList
                   data={firefighters}
                   renderItem={renderFirefighterItem}
-                  keyExtractor={(item) => item.id}
+                  keyExtractor={(item) => String(item.id)}
                   scrollEnabled={false}
                   ListEmptyComponent={
                     <View style={styles.emptyContainer}>
@@ -425,5 +451,4 @@ export default function AddFirefighterScreen({ navigation }) {
       </SafeAreaView>
     </View>
   );
-};
-
+}

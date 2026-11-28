@@ -20,10 +20,10 @@ export const styles = StyleSheet.create({
         alignItems: 'center',
         gap: 12,
     },
-    avatarPlaceholder: {
-        width: 32,
-        height: 32,
-        borderRadius: 16,
+    topBarBackBtn: {
+        width: 34,
+        height: 34,
+        borderRadius: 17,
         backgroundColor: '#334155',
         alignItems: 'center',
         justifyContent: 'center',
@@ -202,9 +202,6 @@ export const styles = StyleSheet.create({
         width: 3,
         height: '100%',
     },
-    // Nota: En tu código original había dos 'avatarPlaceholder'. React Native tomará el último. 
-    // Te dejé el segundo que corresponde a la tarjeta del bombero. Si necesitas el primero, 
-    // te recomiendo cambiarle el nombre a uno de los dos para evitar conflictos.
     avatarPlaceholder: {
         width: 48,
         height: 48,
@@ -213,6 +210,61 @@ export const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
         margin: 12,
+    },
+    feedbackBanner: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingHorizontal: 12,
+        paddingVertical: 10,
+        borderRadius: 6,
+        marginBottom: 14,
+        borderWidth: 1,
+    },
+    feedbackBannerSuccess: {
+        backgroundColor: 'rgba(16, 185, 129, 0.14)',
+        borderColor: 'rgba(16, 185, 129, 0.35)',
+    },
+    feedbackBannerError: {
+        backgroundColor: 'rgba(239, 68, 68, 0.14)',
+        borderColor: 'rgba(239, 68, 68, 0.35)',
+    },
+    feedbackText: {
+        flex: 1,
+        fontSize: 12,
+        fontWeight: '700',
+        color: '#f8fafc',
+    },
+    rolRow: {
+        flexDirection: 'row',
+        gap: 8,
+        marginBottom: 16,
+    },
+    rolChip: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 6,
+        height: 44,
+        borderRadius: 4,
+        backgroundColor: '#26282f',
+        borderWidth: 1,
+        borderColor: '#334155',
+    },
+    rolChipSelected: {
+        backgroundColor: 'rgba(220, 38, 38, 0.18)',
+        borderColor: '#dc2626',
+    },
+    rolChipText: {
+        color: '#cbd5e1',
+        fontSize: 11,
+        fontWeight: '700',
+        letterSpacing: 0.6,
+    },
+    rolChipTextSelected: {
+        color: '#fff',
+        fontWeight: '800',
     },
     firefighterDetails: {
         flex: 1,

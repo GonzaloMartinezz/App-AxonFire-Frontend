@@ -675,7 +675,7 @@ export default function MapScreen({ navigation, route }) {
 
                     map = L.map('map', { zoomControl: false }).setView([${lat}, ${lng}], 15);
                     
-                    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+                    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
                       maxZoom: 20,
                       attribution: '&copy; OpenStreetMap'
                     }).addTo(map);

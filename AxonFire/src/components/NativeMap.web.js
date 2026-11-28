@@ -84,7 +84,7 @@ const NativeMap = React.forwardRef((props, ref) => {
       <div id="map"></div>
       <script>
         var map = L.map('map', { zoomControl: false }).setView([${initialLat}, ${initialLng}], 15);
-        L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
           maxZoom: 20,
           attribution: '&copy; OpenStreetMap'
         }).addTo(map);

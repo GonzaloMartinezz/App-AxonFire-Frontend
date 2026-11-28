@@ -84,9 +84,9 @@ const NativeMap = React.forwardRef((props, ref) => {
       <div id="map"></div>
       <script>
         var map = L.map('map', { zoomControl: true }).setView([${initialLat}, ${initialLng}], 16);
-        L.tileLayer('https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', {
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
           maxZoom: 20,
-          attribution: '&copy; Google'
+          attribution: '&copy; OpenStreetMap'
         }).addTo(map);
 
         map.on('click', function(e) {

@@ -13,7 +13,9 @@
         {
           "icon": "./assets/icon.png",
           "color": "#16181d",
-          "sounds": ["./assets/siren.mp3"]
+          "sounds": [
+            "./assets/siren.mp3"
+          ]
         }
       ]
     ],
@@ -33,7 +35,12 @@
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#16181d"
       },
-      "edgeToEdgeEnabled": true
+      "edgeToEdgeEnabled": true,
+      "config": {
+        "googleMaps": {
+          "apiKey": "AIzaSyCaEMGxgLybvLZCuK4qO0P2FKEMdb-f7eQ"
+        }
+      }
     },
     "web": {
       "favicon": "./assets/favicon.png"
