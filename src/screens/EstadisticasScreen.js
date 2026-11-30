@@ -16,7 +16,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { BarChart, PieChart } from 'react-native-chart-kit';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import axios from 'axios';
 
@@ -342,32 +342,75 @@ export default function EstadisticasScreen({ navigation }) {
     loadData();
   }, [loadData]);
 
+  const showAlert = (title, message) => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.alert === 'function') {
+      window.alert(`${title}: ${message}`);
+    } else {
+      Alert.alert(title, message);
+    }
+  };
+
+  const escapeCsvCell = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+
   const exportarCSV = async () => {
-    if (participationList.length === 0) {
-      Alert.alert('Aviso', 'No hay datos disponibles para exportar.');
+    if (participationList.length === 0 && alerts.length === 0) {
+      showAlert('Aviso', 'No hay datos disponibles para exportar.');
       return;
     }
 
     try {
-      let csvContent = "\uFEFFNombre,Asistencias,Horas Totales\n";
-      participationList.forEach(s => {
-        csvContent += `"${s.nombre}",${s.asistencias},${s.horas > 0 ? s.horas.toFixed(1) : 'N/D'}\n`;
-      });
-
       const nombreMes = MESES.find(m => m.value === selectedMes)?.label || 'Mes';
-      const filename = `Participacion_${nombreMes}_${selectedAnio}.csv`;
-      const filePath = `${FileSystem.documentDirectory}${filename}`;
+      const lines = [];
 
+      if (participationList.length > 0) {
+        lines.push('Nombre,Asistencias,Horas Totales');
+        participationList.forEach(s => {
+          const horasStr = s.horas > 0 ? s.horas.toFixed(1) : 'N/D';
+          lines.push(`${escapeCsvCell(s.nombre)},${s.asistencias},${escapeCsvCell(horasStr)}`);
+        });
+      }
+
+      if (Object.keys(statsTipos).length > 0) {
+        if (lines.length > 0) lines.push('');
+        lines.push('Tipo de Emergencia,Cantidad');
+        Object.entries(statsTipos).forEach(([tipo, count]) => {
+          lines.push(`${escapeCsvCell(tipo)},${count}`);
+        });
+      }
+
+      const csvContent = `\uFEFF${lines.join('\n')}\n`;
+      const filename = `Participacion_${nombreMes}_${selectedAnio}.csv`;
+
+      if (Platform.OS === 'web') {
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.setAttribute('download', filename);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return;
+      }
+
+      const filePath = `${FileSystem.documentDirectory}${filename}`;
       await FileSystem.writeAsStringAsync(filePath, csvContent, { encoding: FileSystem.EncodingType.UTF8 });
+
+      const canShare = await Sharing.isAvailableAsync();
+      if (!canShare) {
+        showAlert('Exportado', `Archivo guardado en: ${filePath}`);
+        return;
+      }
 
       await Sharing.shareAsync(filePath, {
         mimeType: 'text/csv',
-        dialogTitle: `Exportar Estadísticas`,
+        dialogTitle: 'Exportar Estadísticas',
         UTI: 'public.comma-separated-values-text'
       });
     } catch (err) {
       console.log('Error exporting CSV:', err);
-      Alert.alert('Error', 'No se pudo exportar el archivo CSV.');
+      showAlert('Error', 'No se pudo exportar el archivo CSV.');
     }
   };
 

@@ -70,11 +70,19 @@ export default function ReportsScreen({ navigation }) {
     );
   };
   
-  // ── Abrir PDF del backend en nueva pestaña (web) ──
+  const showAlert = (title, message) => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.alert === 'function') {
+      window.alert(`${title}: ${message}`);
+    } else {
+      Alert.alert(title, message);
+    }
+  };
+
+  // ── Abrir PDF del backend en nueva pestaña o descargar (web) ──
   const imprimirDesdeListado = async (alerta) => {
     if (Platform.OS !== 'web') return;
     setGeneratingPdfId(alerta.id);
-    const win = window.open('', '_blank');
+    const win = typeof window !== 'undefined' ? window.open('', '_blank') : null;
     try {
       const headers = {
         'Authorization': `Bearer ${token}`
@@ -84,12 +92,35 @@ export default function ReportsScreen({ navigation }) {
         responseType: 'blob',
         timeout: 60000
       });
-      const url = URL.createObjectURL(response.data);
-      win.location.href = url;
+      const pdfBlob = new Blob([response.data], { type: 'application/pdf' });
+      const url = URL.createObjectURL(pdfBlob);
+      if (win && !win.closed) {
+        win.location.href = url;
+      } else {
+        const link = document.createElement('a');
+        link.href = url;
+        link.setAttribute('download', `Informe_Legal_${alerta.id.slice(0, 8)}.pdf`);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (err) {
-      win.close();
-      console.log('Error al obtener PDF del backend:', err?.message);
-      Alert.alert('Error', 'No se pudo generar el informe PDF desde el servidor.');
+      if (win && !win.closed) {
+        win.close();
+      }
+      let serverMsg = '';
+      try {
+        if (err?.response?.data instanceof Blob) {
+          const text = await err.response.data.text();
+          const parsed = JSON.parse(text);
+          serverMsg = parsed?.error || parsed?.message || '';
+        } else {
+          serverMsg = err?.response?.data?.error || err?.message || '';
+        }
+      } catch (_) {}
+      console.log('Error al obtener PDF del backend:', serverMsg || err?.message);
+      showAlert('Error', serverMsg || 'No se pudo generar el informe PDF desde el servidor.');
     } finally {
       setGeneratingPdfId(null);
     }
@@ -195,6 +226,14 @@ export default function ReportsScreen({ navigation }) {
         setTimeout(() => reject(new Error('Timeout')), 60000)
       );
       const downloadResult = await Promise.race([downloadPromise, timeoutPromise]);
+      if (downloadResult?.status && downloadResult.status >= 400) {
+        throw new Error(`El servidor respondió HTTP ${downloadResult.status}`);
+      }
+      const canShare = await Sharing.isAvailableAsync();
+      if (!canShare) {
+        showAlert('PDF descargado', `Guardado en: ${downloadResult.uri}`);
+        return;
+      }
       await Sharing.shareAsync(downloadResult.uri, {
         mimeType: 'application/pdf',
         dialogTitle: `Informe_Legal_${alerta.id}.pdf`,
@@ -202,7 +241,7 @@ export default function ReportsScreen({ navigation }) {
       });
     } catch (err) {
       console.log('Error downloading PDF from backend:', err);
-      Alert.alert('Error', 'No se pudo generar el informe PDF desde el servidor.');
+      showAlert('Error', 'No se pudo generar el informe PDF desde el servidor.');
     } finally {
       setGeneratingPdfId(null);
     }

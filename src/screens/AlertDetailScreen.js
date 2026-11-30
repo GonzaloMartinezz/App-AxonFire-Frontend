@@ -505,7 +505,7 @@ export default function AlertDetailScreen({ route, navigation }) {
 
   const imprimirInforme = async () => {
     if (Platform.OS !== 'web' || !alerta) return;
-    const win = window.open('', '_blank');
+    const win = typeof window !== 'undefined' ? window.open('', '_blank') : null;
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 60000);
@@ -514,14 +514,38 @@ export default function AlertDetailScreen({ route, navigation }) {
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
-      if (!response.ok) throw new Error(`Error ${response.status}`);
+      if (!response.ok) {
+        let serverMsg = `Error ${response.status}`;
+        try {
+          const errJson = await response.json();
+          if (errJson?.error) serverMsg = errJson.error;
+        } catch (_) {}
+        throw new Error(serverMsg);
+      }
       const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      win.location.href = url;
+      const pdfBlob = new Blob([blob], { type: 'application/pdf' });
+      const url = URL.createObjectURL(pdfBlob);
+      if (win && !win.closed) {
+        win.location.href = url;
+      } else {
+        const link = document.createElement('a');
+        link.href = url;
+        link.setAttribute('download', `Informe_Legal_${String(alertaId).slice(0, 8)}.pdf`);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (err) {
-      win.close();
+      if (win && !win.closed) {
+        win.close();
+      }
       console.error('Error al obtener PDF del backend:', err);
-      Alert.alert('Error', 'No se pudo generar el informe PDF desde el servidor.');
+      if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+        window.alert(`Error: ${err?.message || 'No se pudo generar el informe PDF desde el servidor.'}`);
+      } else {
+        Alert.alert('Error', 'No se pudo generar el informe PDF desde el servidor.');
+      }
     }
   };
 

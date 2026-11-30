@@ -27,7 +27,8 @@ const GestionPoisMap = React.forwardRef(({
       initialRegion={initialRegion}
       onRegionChangeComplete={onRegionChangeComplete}
       onPress={onPress}
-      liteMode={Platform.OS === 'android'}
+      scrollEnabled={true}
+      zoomEnabled={true}
       showsBuildings={Platform.OS !== 'android'}
       showsTraffic={false}
       showsIndoors={Platform.OS !== 'android'}

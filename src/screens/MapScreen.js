@@ -225,30 +225,33 @@ export default function MapScreen({ navigation, route }) {
     }
   }
 
-  function zoomIn() {
+  function adjustZoom(scaleFactor, webMessageType) {
     if (Platform.OS === 'web') {
-      iframeRef.current?.contentWindow?.postMessage({ type: 'ZOOM_IN' }, '*');
-    } else {
-      if (!currentRegion || !mapRef.current) return;
-      mapRef.current.animateToRegion({
-        ...currentRegion,
-        latitudeDelta: currentRegion.latitudeDelta / 2,
-        longitudeDelta: currentRegion.longitudeDelta / 2,
-      }, 300);
+      iframeRef.current?.contentWindow?.postMessage({ type: webMessageType }, '*');
+      return;
     }
+    if (!mapRef.current) return;
+    const region = currentRegion || {
+      latitude: coords?.latitud ?? FALLBACK_LAT,
+      longitude: coords?.longitud ?? FALLBACK_LNG,
+      latitudeDelta: DEFAULT_DELTA,
+      longitudeDelta: DEFAULT_DELTA,
+    };
+    const nextRegion = {
+      ...region,
+      latitudeDelta: Math.min(Math.max(region.latitudeDelta * scaleFactor, 0.0004), 5),
+      longitudeDelta: Math.min(Math.max(region.longitudeDelta * scaleFactor, 0.0004), 5),
+    };
+    setCurrentRegion(nextRegion);
+    mapRef.current.animateToRegion(nextRegion, 300);
+  }
+
+  function zoomIn() {
+    adjustZoom(0.5, 'ZOOM_IN');
   }
 
   function zoomOut() {
-    if (Platform.OS === 'web') {
-      iframeRef.current?.contentWindow?.postMessage({ type: 'ZOOM_OUT' }, '*');
-    } else {
-      if (!currentRegion || !mapRef.current) return;
-      mapRef.current.animateToRegion({
-        ...currentRegion,
-        latitudeDelta: Math.min(currentRegion.latitudeDelta * 2, 5),
-        longitudeDelta: Math.min(currentRegion.longitudeDelta * 2, 5),
-      }, 300);
-    }
+    adjustZoom(2, 'ZOOM_OUT');
   }
 
   function handleToggleCapa(categoria) {
@@ -859,8 +862,9 @@ export default function MapScreen({ navigation, route }) {
             showsMyLocationButton={false}
             showsCompass={false}
             showsScale={false}
+            scrollEnabled={true}
+            zoomEnabled={true}
             rotateEnabled={false}
-            liteMode={Platform.OS === 'android'}
             showsBuildings={Platform.OS !== 'android'}
             showsTraffic={false}
             showsIndoors={Platform.OS !== 'android'}
@@ -952,8 +956,8 @@ export default function MapScreen({ navigation, route }) {
       )}
 
       {/* ── Header + Mission card ────────────────────────────────────────── */}
-      <View style={[styles.topOverlay, { paddingTop: insets.top + 8 }]}>
-        <View style={styles.headerBar}>
+      <View style={[styles.topOverlay, { paddingTop: insets.top + 8 }]} pointerEvents="box-none">
+        <View style={styles.headerBar} pointerEvents="box-none">
           <View style={styles.headerLeft}>
             <View style={styles.avatar}>
               <MaterialCommunityIcons name="fire-extinguisher" size={16} color={Colors.primary} />
@@ -1138,7 +1142,10 @@ export default function MapScreen({ navigation, route }) {
 
               <TouchableOpacity
                 style={{ marginTop: 24, padding: 8 }}
-                onPress={() => setError(null)}
+                onPress={() => {
+                  setError(null);
+                  setMapaListo(true);
+                }}
               >
                 <Text style={[styles.overlaySubtitulo, { textDecorationLine: 'underline' }]}>
                   Forzar inicio en modo offline

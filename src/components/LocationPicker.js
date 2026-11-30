@@ -642,7 +642,6 @@ export default function LocationPicker({
           pitchEnabled={false}
           showsCompass={false}
           showsPointsOfInterest={true}
-          liteMode={Platform.OS === 'android'}
           showsBuildings={Platform.OS !== 'android'}
           showsTraffic={false}
           showsIndoors={Platform.OS !== 'android'}

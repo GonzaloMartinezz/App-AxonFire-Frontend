@@ -118,10 +118,7 @@ export default function AdminPersonnelScreen({ navigation }) {
   const [selectedRango, setSelectedRango] = useState('TODOS LOS RANGOS');
   const [rangoDropdownOpen, setRangoDropdownOpen] = useState(false);
   const [rangoOptions, setRangoOptions] = useState(['TODOS LOS RANGOS']);
-<<<<<<< Updated upstream
-=======
   const [currentPage, setCurrentPage] = useState(1);
->>>>>>> Stashed changes
 
   // Toast
   const [toast, setToast] = useState({ visible: false, message: '', type: 'success' });
@@ -205,17 +202,7 @@ export default function AdminPersonnelScreen({ navigation }) {
     return match?.id || '';
   };
 
-<<<<<<< Updated upstream
-  const getRangoColor = (rango) => {
-    const rangoNombre = rango?.toUpperCase();
-    if (['CAPITÁN', 'MAYOR', 'JEFE DE CUARTEL'].includes(rangoNombre)) return '#fca5a5';
-    if (['TENIENTE', 'SARGENTO'].includes(rangoNombre)) return '#fbbf24';
-    return '#6ee7b7';
-  };
 
-  const getStatusInfo = (item) => {
-    return { isFree: false, status: 'ACTIVO', timeRest: 'EN SERVICIO' };
-=======
   // ── Toggle active/inactive ──────────────────────────────────────────────────
   const openToggleModal = (person) => {
     const usuarioId = person.usuarioId?.id || person.usuario_id;
@@ -360,7 +347,6 @@ export default function AdminPersonnelScreen({ navigation }) {
     } finally {
       setIsSavingEdit(false);
     }
->>>>>>> Stashed changes
   };
 
   // ── Delete user modal ───────────────────────────────────────────────────────
@@ -619,10 +605,6 @@ export default function AdminPersonnelScreen({ navigation }) {
           </View>
         ) : (
           <>
-<<<<<<< Updated upstream
-            {filteredPersonnel.map((person) => {
-              const statusInfo = getStatusInfo(person);
-=======
             {paginatedPersonnel.map((person) => {
               const estaActivo = person.usuarioId?.activo !== false;
               const isToggling = togglingId === person.id;
@@ -631,8 +613,6 @@ export default function AdminPersonnelScreen({ navigation }) {
               const userRol = person.usuarioId?.rol || 'USER';
               const isAdminUser = userRol === 'ADMIN';
               const rankColor = getRangoColor(person.rangoBombero?.nombre_rol);
-
->>>>>>> Stashed changes
               return (
                 <View key={person.id} style={styles.personCard}>
                   <View style={[styles.cardLeftBorder, { backgroundColor: rankColor }]} />
@@ -678,26 +658,6 @@ export default function AdminPersonnelScreen({ navigation }) {
                         ) : null}
                       </View>
                     </View>
-<<<<<<< Updated upstream
-                    <Text style={styles.personName}>{person.nombre} {person.apellido}</Text>
-                    <View style={styles.statusRow}>
-                      <MaterialCommunityIcons
-                        name={statusInfo.isFree ? "close-circle" : "check-circle"}
-                        size={12}
-                        color={statusInfo.isFree ? "#fca5a5" : "#38bdf8"}
-                      />
-                      <Text style={[styles.statusText, { color: statusInfo.isFree ? "#fca5a5" : "#38bdf8" }]}>
-                        {statusInfo.status}
-                      </Text>
-                      <MaterialCommunityIcons name="clock-outline" size={12} color="#f8fafc" style={{ marginLeft: 12 }} />
-                      <Text style={styles.timeText}>{statusInfo.timeRest}</Text>
-                    </View>
-                  </View>
-
-                  <TouchableOpacity style={styles.moreBtn}>
-                    <MaterialCommunityIcons name="dots-vertical" size={20} color="#94a3b8" />
-                  </TouchableOpacity>
-=======
 
                     <View style={styles.cardFooterRow}>
                       <View style={styles.statusRow}>
@@ -758,7 +718,6 @@ export default function AdminPersonnelScreen({ navigation }) {
                       </View>
                     </View>
                   </View>
->>>>>>> Stashed changes
                 </View>
               );
             })}
