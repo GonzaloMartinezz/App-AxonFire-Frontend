@@ -459,4 +459,35 @@ export const styles = StyleSheet.create({
         fontWeight: '800',
         letterSpacing: 1,
     },
+    toolCardActions: {
+        flexDirection: 'row',
+        gap: 10,
+        marginTop: 14,
+        paddingTop: 12,
+        borderTopWidth: 1,
+        borderTopColor: '#26282f',
+    },
+    toolActionBtn: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 6,
+        paddingVertical: 8,
+        borderRadius: 6,
+        borderWidth: 1,
+    },
+    toolActionBtnEdit: {
+        backgroundColor: 'rgba(59, 130, 246, 0.1)',
+        borderColor: 'rgba(59, 130, 246, 0.35)',
+    },
+    toolActionBtnDelete: {
+        backgroundColor: 'rgba(239, 68, 68, 0.1)',
+        borderColor: 'rgba(239, 68, 68, 0.35)',
+    },
+    toolActionBtnText: {
+        fontSize: 10,
+        fontWeight: '800',
+        letterSpacing: 0.8,
+    },
 });

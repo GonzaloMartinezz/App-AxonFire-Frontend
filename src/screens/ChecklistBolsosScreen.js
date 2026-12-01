@@ -100,6 +100,7 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
   // ── Estado de Modo Administrador ─────────────────────────────────────────────
   const [modoAdmin, setModoAdmin] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
+  const [editingBolso, setEditingBolso] = useState(null);
   const [nuevoNombreBolso, setNuevoNombreBolso] = useState("");
   const [creando, setCreando] = useState(false);
 
@@ -133,32 +134,41 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
 
   // ── CRUD de bolsos ────────────────────────────────────────────────────────────
 
-  async function crearBolso() {
+  async function guardarBolsoModal() {
     if (!nuevoNombreBolso.trim()) {
       Alert.alert("Error", "El nombre del bolso no puede estar vacío.");
       return;
     }
     setCreando(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/bolsos`, {
-        method: "POST",
+      const isEditing = Boolean(editingBolso?.id);
+      const url = isEditing
+        ? `${API_BASE_URL}/bolsos/${editingBolso.id}`
+        : `${API_BASE_URL}/bolsos`;
+      const res = await fetch(url, {
+        method: isEditing ? "PATCH" : "POST",
         headers,
-        body: JSON.stringify({
-          nombre_bolso: nuevoNombreBolso.trim(),
-          estado: "ACTIVO",
-        }),
+        body: JSON.stringify(
+          isEditing
+            ? { nombre_bolso: nuevoNombreBolso.trim() }
+            : { nombre_bolso: nuevoNombreBolso.trim(), estado: "ACTIVO" },
+        ),
       });
       if (res.ok) {
-        Alert.alert("✅ Listo", "Bolso creado correctamente.");
+        Alert.alert(
+          "✅ Listo",
+          isEditing ? "Bolso actualizado correctamente." : "Bolso creado correctamente.",
+        );
         setNuevoNombreBolso("");
+        setEditingBolso(null);
         setModalVisible(false);
         cargarBolsos();
       } else {
         const errData = await res.json().catch(() => ({}));
-        Alert.alert("Error", errData.error || "No se pudo crear el bolso.");
+        Alert.alert("Error", errData.error || "No se pudo guardar el bolso.");
       }
     } catch (err) {
-      console.error("Error creando bolso:", err);
+      console.error("Error guardando bolso:", err);
       Alert.alert("Error", "No se pudo conectar al servidor.");
     } finally {
       setCreando(false);
@@ -166,7 +176,8 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
   }
 
   async function toggleEstadoBolso(bolso) {
-    const nuevoEstado = bolso.estado === "ACTIVO" ? "INACTIVO" : "ACTIVO";
+    const estadoActual = bolso.estado || "ACTIVO";
+    const nuevoEstado = estadoActual === "ACTIVO" ? "INACTIVO" : "ACTIVO";
 
     // Optimistic UI update
     setBolsos((prev) =>
@@ -186,17 +197,25 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
         // Revert on error
         setBolsos((prev) =>
           prev.map((b) =>
-            b.id === bolso.id ? { ...b, estado: bolso.estado } : b,
+            b.id === bolso.id ? { ...b, estado: estadoActual } : b,
           ),
         );
-        Alert.alert("Error", "No se pudo actualizar el estado del bolso.");
+        const errData = await res.json().catch(() => ({}));
+        Alert.alert("Error", errData.error || "No se pudo actualizar el estado del bolso.");
+      } else {
+        const actualizado = await res.json().catch(() => null);
+        if (actualizado?.id) {
+          setBolsos((prev) =>
+            prev.map((b) => (b.id === bolso.id ? actualizado : b)),
+          );
+        }
       }
     } catch (err) {
       console.error("Error actualizando bolso:", err);
       // Revert on error
       setBolsos((prev) =>
         prev.map((b) =>
-          b.id === bolso.id ? { ...b, estado: bolso.estado } : b,
+          b.id === bolso.id ? { ...b, estado: estadoActual } : b,
         ),
       );
       Alert.alert("Error", "No se pudo conectar al servidor.");
@@ -516,6 +535,7 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
                 <TouchableOpacity
                   style={styles.btnAgregarBolso}
                   onPress={() => {
+                    setEditingBolso(null);
                     setNuevoNombreBolso("");
                     setModalVisible(true);
                   }}
@@ -615,6 +635,32 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
 
                         {/* Controles admin */}
                         <View style={styles.controlesAdmin}>
+                          <TouchableOpacity
+                            style={[
+                              styles.btnAdminAccion,
+                              { borderColor: "#3b82f6" },
+                            ]}
+                            onPress={() => {
+                              setEditingBolso(bolso);
+                              setNuevoNombreBolso(bolso.nombre_bolso || "");
+                              setModalVisible(true);
+                            }}
+                            activeOpacity={0.75}
+                          >
+                            <MaterialCommunityIcons
+                              name="pencil-outline"
+                              size={14}
+                              color="#93c5fd"
+                            />
+                            <Text
+                              style={[
+                                styles.btnAdminAccionText,
+                                { color: "#93c5fd" },
+                              ]}
+                            >
+                              EDITAR
+                            </Text>
+                          </TouchableOpacity>
                           <TouchableOpacity
                             style={[
                               styles.btnAdminAccion,
@@ -953,15 +999,18 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
             {/* Header del modal */}
             <View style={styles.modalHeader}>
               <MaterialCommunityIcons
-                name="bag-personal-outline"
+                name={editingBolso ? "pencil-outline" : "bag-personal-outline"}
                 size={22}
                 color="#f59e0b"
               />
-              <Text style={styles.modalTitulo}>NUEVO BOLSO</Text>
+              <Text style={styles.modalTitulo}>
+                {editingBolso ? "EDITAR BOLSO" : "NUEVO BOLSO"}
+              </Text>
             </View>
             <Text style={styles.modalSub}>
-              Ingresá el nombre del kit de emergencia. Quedará disponible de
-              inmediato para los bomberos.
+              {editingBolso
+                ? "Modificá el nombre del kit de emergencia."
+                : "Ingresá el nombre del kit de emergencia. Quedará disponible de inmediato para los bomberos."}
             </Text>
 
             {/* Input nombre */}
@@ -979,14 +1028,17 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
             <View style={styles.modalBotones}>
               <TouchableOpacity
                 style={styles.modalBtnCancelar}
-                onPress={() => setModalVisible(false)}
+                onPress={() => {
+                  setModalVisible(false);
+                  setEditingBolso(null);
+                }}
                 activeOpacity={0.7}
               >
                 <Text style={styles.modalBtnCancelarText}>CANCELAR</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.modalBtnCrear, creando && { opacity: 0.6 }]}
-                onPress={crearBolso}
+                onPress={guardarBolsoModal}
                 disabled={creando}
                 activeOpacity={0.8}
               >
@@ -995,11 +1047,13 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
                 ) : (
                   <>
                     <MaterialCommunityIcons
-                      name="plus"
+                      name={editingBolso ? "check" : "plus"}
                       size={16}
                       color="#000"
                     />
-                    <Text style={styles.modalBtnCrearText}>CREAR BOLSO</Text>
+                    <Text style={styles.modalBtnCrearText}>
+                      {editingBolso ? "GUARDAR" : "CREAR BOLSO"}
+                    </Text>
                   </>
                 )}
               </TouchableOpacity>

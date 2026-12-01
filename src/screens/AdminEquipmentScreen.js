@@ -2,11 +2,9 @@ import React, { useState, useEffect } from "react";
 import {
   View,
   Text,
-  StyleSheet,
   ScrollView,
   TouchableOpacity,
   Platform,
-  Image,
   Alert,
   ActivityIndicator,
   Modal,
@@ -19,72 +17,80 @@ import { API_BASE_URL } from "../config/api";
 import { useAuth } from "../context/AuthContext";
 import { styles } from "../styles/AdminEquipmentScreenStyles";
 
-function getMockTools() {
-  return [
-    {
-      id: "t1",
-      nombre_herramienta: "EXTINTOR ABC 10KG",
-      cantidad_disponible: 12,
-      descripcion: "Extintores reglamentarios de polvo",
-    },
-    {
-      id: "t2",
-      nombre_herramienta: 'MANGUERA DE ALTA PRESIÓN 2.5"',
-      cantidad_disponible: 8,
-      descripcion: "Mangueras de tela sintética",
-    },
-    {
-      id: "t3",
-      nombre_herramienta: "HACHA DE RESCATE",
-      cantidad_disponible: 4,
-      descripcion: "Hachas con mango de fibra de vidrio",
-    },
-    {
-      id: "t4",
-      nombre_herramienta: "EQUIPO ERA (SCBA)",
-      cantidad_disponible: 6,
-      descripcion: "Equipos de respiración autónoma",
-    },
-    {
-      id: "fixed_radio",
-      nombre_herramienta: "RADIO DE REPUESTO",
-      cantidad_disponible: 5,
-      descripcion: "Equipo de comunicación base de repuesto",
-    },
-    {
-      id: "fixed_motosierra",
-      nombre_herramienta: "MOTOSIERRA DE CUARTEL",
-      cantidad_disponible: 2,
-      descripcion: "Motosierra asignada para mantenimiento general del cuartel",
-    },
-  ];
-}
 export default function AdminEquipmentScreen({ navigation }) {
   const insets = useSafeAreaInsets();
   const { user, token } = useAuth();
 
   const [herramientas, setHerramientas] = useState([]);
   const [loadingBase, setLoadingBase] = useState(false);
+  const [errorMsg, setErrorMsg] = useState(null);
 
-  // Form states for creating equipment
+  // Form states for creating/editing equipment
   const [formVisible, setFormVisible] = useState(false);
+  const [editingTool, setEditingTool] = useState(null);
   const [formNombre, setFormNombre] = useState('');
   const [formCantidad, setFormCantidad] = useState('');
-  const [formDescripcion, setFormDescripcion] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const isAdmin = user?.rol === 'ADMIN';
+
   const handleAddEquipmentPress = () => {
-    if (user?.rol === 'ADMIN') {
+    if (isAdmin) {
+      setEditingTool(null);
       setFormNombre('');
       setFormCantidad('');
-      setFormDescripcion('');
       setFormVisible(true);
     } else {
       Alert.alert(
         "Información",
-        "Para agregar equipos contactá al administrador de base de datos."
+        "Para agregar equipos contactá al administrador del cuartel."
       );
     }
+  };
+
+  const handleEditEquipmentPress = (tool) => {
+    setEditingTool(tool);
+    setFormNombre(tool.nombre_herramienta || '');
+    setFormCantidad(String(tool.cantidad_disponible ?? 0));
+    setFormVisible(true);
+  };
+
+  const handleDeleteEquipment = (tool) => {
+    Alert.alert(
+      "Eliminar Equipo",
+      `¿Estás seguro que deseas eliminar "${tool.nombre_herramienta}"? Esta acción no se puede deshacer.`,
+      [
+        { text: "Cancelar", style: "cancel" },
+        {
+          text: "Eliminar",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              const res = await fetch(`${API_BASE_URL}/herramientas/${tool.id}`, {
+                method: 'DELETE',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+              });
+              if (res.status === 204 || res.ok) {
+                Alert.alert("Éxito", "Equipo eliminado correctamente.");
+                fetchHerramientas();
+              } else {
+                const errData = await res.json().catch(() => ({}));
+                Alert.alert(
+                  "No se pudo eliminar",
+                  errData.error || "Este equipo no puede eliminarse porque está en uso o tiene controles registrados."
+                );
+              }
+            } catch (err) {
+              console.error("Error deleting equipment:", err);
+              Alert.alert("Error", "No se pudo conectar al servidor.");
+            }
+          },
+        },
+      ]
+    );
   };
 
   const handleSubmitForm = async () => {
@@ -100,8 +106,12 @@ export default function AdminEquipmentScreen({ navigation }) {
 
     setSubmitting(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/herramientas/`, {
-        method: 'POST',
+      const isEditing = Boolean(editingTool?.id);
+      const url = isEditing
+        ? `${API_BASE_URL}/herramientas/${editingTool.id}`
+        : `${API_BASE_URL}/herramientas/`;
+      const res = await fetch(url, {
+        method: isEditing ? 'PATCH' : 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -109,7 +119,6 @@ export default function AdminEquipmentScreen({ navigation }) {
         body: JSON.stringify({
           nombre_herramienta: formNombre.trim(),
           cantidad_disponible: qty,
-          descripcion: formDescripcion.trim(),
         }),
       });
 
@@ -118,12 +127,16 @@ export default function AdminEquipmentScreen({ navigation }) {
         throw new Error(errData.error || `Error ${res.status}`);
       }
 
-      Alert.alert("Éxito", "Equipo registrado correctamente.");
+      Alert.alert(
+        "Éxito",
+        isEditing ? "Equipo actualizado correctamente." : "Equipo registrado correctamente."
+      );
       setFormVisible(false);
-      fetchHerramientas(); // Refresh the list
+      setEditingTool(null);
+      fetchHerramientas();
     } catch (err) {
-      console.error("Error creating equipment:", err);
-      Alert.alert("Error", err.message || "Error al registrar el equipo.");
+      console.error("Error saving equipment:", err);
+      Alert.alert("Error", err.message || "Error al guardar el equipo.");
     } finally {
       setSubmitting(false);
     }
@@ -135,50 +148,23 @@ export default function AdminEquipmentScreen({ navigation }) {
 
   const fetchHerramientas = async () => {
     setLoadingBase(true);
+    setErrorMsg(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/herramientas/`, {
+      const res = await fetch(`${API_BASE_URL}/herramientas/?t=${Date.now()}`, {
         headers: {
           "Content-Type": "application/json",
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
       });
-      let data = [];
-      if (res.ok) {
-        data = await res.json();
+      if (!res.ok) {
+        throw new Error(`Error ${res.status}`);
       }
-      let tools = Array.isArray(data) ? data : [];
-      if (tools.length === 0) {
-        tools = getMockTools();
-      } else {
-        const hasRadio = tools.some((t) =>
-          t.nombre_herramienta?.toUpperCase().includes("RADIO DE REPUESTO"),
-        );
-        const hasMotosierra = tools.some((t) =>
-          t.nombre_herramienta?.toUpperCase().includes("MOTOSIERRA DE CUARTEL"),
-        );
-
-        if (!hasRadio) {
-          tools.push({
-            id: "fixed_radio",
-            nombre_herramienta: "RADIO DE REPUESTO",
-            cantidad_disponible: 5,
-            descripcion: "Equipo de comunicación base de repuesto",
-          });
-        }
-        if (!hasMotosierra) {
-          tools.push({
-            id: "fixed_motosierra",
-            nombre_herramienta: "MOTOSIERRA DE CUARTEL",
-            cantidad_disponible: 2,
-            descripcion:
-              "Motosierra asignada para mantenimiento general del cuartel",
-          });
-        }
-      }
-      setHerramientas(tools);
+      const data = await res.json();
+      setHerramientas(Array.isArray(data) ? data : []);
     } catch (e) {
       console.warn("Error fetching herramientas:", e);
-      setHerramientas(getMockTools());
+      setErrorMsg("No se pudo cargar el inventario desde el servidor.");
+      setHerramientas([]);
     } finally {
       setLoadingBase(false);
     }
@@ -269,6 +255,19 @@ export default function AdminEquipmentScreen({ navigation }) {
               Cargando inventario...
             </Text>
           </View>
+        ) : errorMsg ? (
+          <View style={{ alignItems: "center", paddingVertical: 40 }}>
+            <MaterialCommunityIcons name="wifi-off" size={44} color="#ef4444" />
+            <Text style={{ color: "#f87171", marginTop: 12, fontSize: 13, fontWeight: "600", textAlign: "center" }}>
+              {errorMsg}
+            </Text>
+            <TouchableOpacity
+              style={[styles.actionBtn, { marginTop: 16, paddingHorizontal: 20, marginBottom: 0 }]}
+              onPress={fetchHerramientas}
+            >
+              <Text style={styles.actionBtnText}>REINTENTAR</Text>
+            </TouchableOpacity>
+          </View>
         ) : herramientas.length === 0 ? (
           <View style={{ alignItems: "center", paddingVertical: 40 }}>
             <MaterialCommunityIcons
@@ -323,7 +322,6 @@ export default function AdminEquipmentScreen({ navigation }) {
                   </View>
                 </View>
                 <Text style={styles.toolName}>{h.nombre_herramienta}</Text>
-                {h.descripcion ? <Text style={[styles.descText, { marginBottom: 0, marginTop: 4 }]}>{h.descripcion}</Text> : null}
                 <View
                   style={{
                     flexDirection: "row",
@@ -349,6 +347,24 @@ export default function AdminEquipmentScreen({ navigation }) {
                     ]}
                   />
                 </View>
+                {isAdmin && (
+                  <View style={styles.toolCardActions}>
+                    <TouchableOpacity
+                      style={[styles.toolActionBtn, styles.toolActionBtnEdit]}
+                      onPress={() => handleEditEquipmentPress(h)}
+                    >
+                      <MaterialCommunityIcons name="pencil-outline" size={14} color="#93c5fd" />
+                      <Text style={[styles.toolActionBtnText, { color: "#93c5fd" }]}>EDITAR</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.toolActionBtn, styles.toolActionBtnDelete]}
+                      onPress={() => handleDeleteEquipment(h)}
+                    >
+                      <MaterialCommunityIcons name="trash-can-outline" size={14} color="#f87171" />
+                      <Text style={[styles.toolActionBtnText, { color: "#f87171" }]}>ELIMINAR</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
               </View>
             );
           })
@@ -357,7 +373,7 @@ export default function AdminEquipmentScreen({ navigation }) {
         <View style={{ height: 100 }} />
       </ScrollView>
 
-      {/* Creation Modal for ADMINs */}
+      {/* Creation / Edition Modal for ADMINs */}
       <Modal
         animationType="fade"
         transparent={true}
@@ -367,11 +383,19 @@ export default function AdminEquipmentScreen({ navigation }) {
         <View style={styles.modalCenteredView}>
           <View style={styles.modalView}>
             <View style={styles.modalHeader}>
-              <MaterialCommunityIcons name="plus-circle" size={24} color="#e11d48" />
-              <Text style={styles.modalTitle}>NUEVO EQUIPO</Text>
+              <MaterialCommunityIcons
+                name={editingTool ? "pencil-circle" : "plus-circle"}
+                size={24}
+                color="#e11d48"
+              />
+              <Text style={styles.modalTitle}>
+                {editingTool ? "EDITAR EQUIPO" : "NUEVO EQUIPO"}
+              </Text>
             </View>
             <Text style={styles.modalDesc}>
-              Completa los campos para registrar un nuevo equipo de respuesta táctica en el cuartel.
+              {editingTool
+                ? "Modificá el nombre o la cantidad disponible en el stock del cuartel."
+                : "Completa los campos para registrar un nuevo equipo de respuesta táctica en el cuartel."}
             </Text>
 
             <Text style={{ color: '#94a3b8', fontSize: 10, fontWeight: '800', marginBottom: 6, letterSpacing: 1 }}>NOMBRE DEL EQUIPO</Text>
@@ -383,7 +407,7 @@ export default function AdminEquipmentScreen({ navigation }) {
               onChangeText={setFormNombre}
             />
 
-            <Text style={{ color: '#94a3b8', fontSize: 10, fontWeight: '800', marginBottom: 6, letterSpacing: 1 }}>CANTIDAD</Text>
+            <Text style={{ color: '#94a3b8', fontSize: 10, fontWeight: '800', marginBottom: 6, letterSpacing: 1 }}>CANTIDAD DISPONIBLE</Text>
             <TextInput
               style={styles.modalInput}
               placeholder="Ej. 10"
@@ -393,19 +417,13 @@ export default function AdminEquipmentScreen({ navigation }) {
               keyboardType="numeric"
             />
 
-            <Text style={{ color: '#94a3b8', fontSize: 10, fontWeight: '800', marginBottom: 6, letterSpacing: 1 }}>DESCRIPCIÓN (OPCIONAL)</Text>
-            <TextInput
-              style={styles.modalInput}
-              placeholder="Detalles adicionales del equipo..."
-              placeholderTextColor="#64748b"
-              value={formDescripcion}
-              onChangeText={setFormDescripcion}
-            />
-
             <View style={styles.modalActions}>
               <TouchableOpacity
                 style={[styles.modalBtn, styles.modalBtnCancel]}
-                onPress={() => setFormVisible(false)}
+                onPress={() => {
+                  setFormVisible(false);
+                  setEditingTool(null);
+                }}
                 disabled={submitting}
               >
                 <Text style={styles.modalBtnTextCancel}>CANCELAR</Text>
@@ -418,7 +436,9 @@ export default function AdminEquipmentScreen({ navigation }) {
                 {submitting ? (
                   <ActivityIndicator size="small" color="#fff" />
                 ) : (
-                  <Text style={styles.modalBtnTextConfirm}>REGISTRAR</Text>
+                  <Text style={styles.modalBtnTextConfirm}>
+                    {editingTool ? "GUARDAR CAMBIOS" : "REGISTRAR"}
+                  </Text>
                 )}
               </TouchableOpacity>
             </View>
