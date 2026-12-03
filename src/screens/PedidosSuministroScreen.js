@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useCallback } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   View,
   Text,
@@ -40,8 +41,9 @@ function tiempoTranscurrido(fechaISO) {
   return `Hace ${Math.floor(hs / 24)} días`;
 }
 
-export default function PedidosSuministroScreen({ navigation }) {
+export default function PedidosSuministroScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
+  const alertaIdParam = route?.params?.alerta_id || route?.params?.alertaId || null;
   const { token, user, logout } = useAuth();
   const handleLogout = () => {
     Alert.alert(
@@ -73,26 +75,48 @@ export default function PedidosSuministroScreen({ navigation }) {
   const [alertaActiva, setAlertaActiva] = useState(null);
 
   // ── Cargar historial y alertas activas ──────────────────────────────────────
-  async function cargarDatos() {
+  const cargarDatos = useCallback(async () => {
     setCargando(true);
     try {
-      // 1. Buscar alerta activa (la más reciente que no sea FINALIZADO)
+      // 1. Buscar alertas en los últimos 30 días (+24h para evitar desfasaje de reloj/zona horaria)
       const resAlertas = await axios.get(`${API_BASE_URL}/alerta/rango`, {
         params: {
-          fecha_desde: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(), // 30 días para ver historial
-          fecha_hasta: new Date().toISOString()
+          fecha_desde: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(),
+          fecha_hasta: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
         }, headers: { Authorization: `Bearer ${token}` }
       });
 
       const data = resAlertas.data;
       const lista = Array.isArray(data?.alertas) ? data.alertas : Array.isArray(data) ? data : [];
-      const activas = lista.filter(a => a.estadoAlerta?.nombre_estado !== 'FINALIZADO');
-      
-      if (activas.length > 0) {
-        setAlertaActiva(activas[0]); // Tomamos la más reciente activa
+      const activas = lista
+        .filter(a => a.estadoAlerta?.nombre_estado !== 'FINALIZADO')
+        .sort((a, b) => new Date(b.fecha_hora) - new Date(a.fecha_hora));
+
+      let alertaSeleccionada = null;
+      if (alertaIdParam) {
+        alertaSeleccionada = activas.find(a => String(a.id) === String(alertaIdParam)) || null;
+        if (!alertaSeleccionada) {
+          try {
+            const resAlerta = await axios.get(`${API_BASE_URL}/alerta/${alertaIdParam}`, {
+              headers: { Authorization: `Bearer ${token}` }
+            });
+            if (resAlerta.data && resAlerta.data.estadoAlerta?.nombre_estado !== 'FINALIZADO') {
+              alertaSeleccionada = resAlerta.data;
+            }
+          } catch (errAlerta) {
+            console.warn('No se pudo obtener la alerta por parámetro:', errAlerta?.message);
+          }
+        }
+      }
+      if (!alertaSeleccionada && activas.length > 0) {
+        alertaSeleccionada = activas[0];
+      }
+
+      if (alertaSeleccionada) {
+        setAlertaActiva(alertaSeleccionada);
 
         // 2. Cargar registros de comunicación de esa alerta
-        const resLogs = await axios.get(`${API_BASE_URL}/registros_comunicacion/alerta/${activas[0].id}`, {
+        const resLogs = await axios.get(`${API_BASE_URL}/registros_comunicacion/alerta/${alertaSeleccionada.id}`, {
           headers: { Authorization: `Bearer ${token}` }
         });
         setSolicitudes(Array.isArray(resLogs.data) ? resLogs.data : []);
@@ -105,11 +129,13 @@ export default function PedidosSuministroScreen({ navigation }) {
     } finally {
       setCargando(false);
     }
-  }
+  }, [token, alertaIdParam]);
 
-  useEffect(() => {
-    if (usuarioId) cargarDatos();
-  }, [usuarioId]);
+  useFocusEffect(
+    useCallback(() => {
+      if (usuarioId) cargarDatos();
+    }, [usuarioId, cargarDatos])
+  );
 
   // ── Abrir Modal de Solicitud ─────────────────────────────────────────────
   function openRequestModal(refuerzo) {
