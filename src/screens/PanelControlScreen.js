@@ -103,15 +103,26 @@ export default function PanelControlScreen({ navigation }) {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { user, token, logout } = useAuth();
+  const tabRouteNames = navigation.getState?.()?.routeNames || [];
+  const isInBomberoView =
+    tabRouteNames.includes("Emergencia") || tabRouteNames.includes("Perfil");
+  const isAdminMode = user?.rol === "ADMIN" && !isInBomberoView;
+
+  const [viewSwitchModalVisible, setViewSwitchModalVisible] = useState(false);
+  const [logoutModalVisible, setLogoutModalVisible] = useState(false);
+
   const handleLogout = () => {
-    Alert.alert(
-      "Cerrar Sesión",
-      "¿Estás seguro que deseas cerrar sesión?",
-      [
-        { text: "Cancelar", style: "cancel" },
-        { text: "Confirmar", onPress: () => logout(), style: "destructive" },
-      ]
-    );
+    setLogoutModalVisible(true);
+  };
+
+  const handleConfirmViewSwitch = () => {
+    setViewSwitchModalVisible(false);
+    const rootNav = navigation.getParent?.() || navigation;
+    if (isInBomberoView) {
+      rootNav.navigate("AdminApp", { screen: "Panel" });
+    } else {
+      rootNav.navigate("MainApp", { screen: "Panel" });
+    }
   };
   const { notifications, getUnreadCount, markAsRead, markAllAsRead, clearAll } =
     useNotifications();
@@ -426,29 +437,19 @@ export default function PanelControlScreen({ navigation }) {
           <Text style={styles.topBarTitle}>AXON FIRE</Text>
         </View>
         <View style={styles.topBarRight}>
-          <TouchableOpacity
-            style={styles.iconBtn}
-            onPress={() => {
-              const changeView = () => {
-                navigation.navigate("MainApp");
-              };
-              Alert.alert(
-                "Vista Bombero",
-                "¿Deseas visualizar la aplicación con el rol de Bombero?",
-                [
-                  { text: "Cancelar", style: "cancel" },
-                  { text: "Cambiar Vista", onPress: changeView },
-                ],
-              );
-            }}
-            activeOpacity={0.7}
-          >
-            <MaterialCommunityIcons
-              name="account-switch"
-              size={20}
-              color="#dc2626"
-            />
-          </TouchableOpacity>
+          {user?.rol === "ADMIN" && (
+            <TouchableOpacity
+              style={styles.iconBtn}
+              onPress={() => setViewSwitchModalVisible(true)}
+              activeOpacity={0.7}
+            >
+              <MaterialCommunityIcons
+                name="account-switch"
+                size={20}
+                color={isInBomberoView ? "#38bdf8" : "#dc2626"}
+              />
+            </TouchableOpacity>
+          )}
           <TouchableOpacity
             style={styles.iconBtn}
             onPress={() => setNotifModalVisible(true)}
@@ -525,12 +526,12 @@ export default function PanelControlScreen({ navigation }) {
                 <View style={styles.redAccent} />
                 <View>
                   <Text style={styles.headerLabel}>
-                    {user?.rol === "ADMIN"
+                    {isAdminMode
                       ? "SISTEMA DE MONITOREO"
                       : "SISTEMA OPERATIVO TÁCTICO"}
                   </Text>
                   <Text style={styles.mainTitle}>
-                    {user?.rol === "ADMIN"
+                    {isAdminMode
                       ? "PANEL DE\nCONTROL"
                       : "PANEL TÁCTICO\nBOMBERO"}
                   </Text>
@@ -916,8 +917,8 @@ export default function PanelControlScreen({ navigation }) {
             </View>
 
             {/* ── Administración secundaria ────────────────────────────── */}
-            {/* RF-04: Solo visible para usuarios ADMIN */}
-            {user?.rol === "ADMIN" && (
+            {/* RF-04: Solo visible para usuarios ADMIN en vista administrador */}
+            {isAdminMode && (
               <>
                 <View style={[styles.sectionHeader, { marginTop: 26 }]}>
                   <View style={styles.sectionLineMuted} />
@@ -1187,9 +1188,189 @@ export default function PanelControlScreen({ navigation }) {
           </View>
         </View>
       </Modal>
+
+      {/* Modal de Cambio de Vista (Admin <-> Bombero) */}
+      <Modal
+        visible={viewSwitchModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setViewSwitchModalVisible(false)}
+      >
+        <View style={confirmModalStyles.overlay}>
+          <View style={confirmModalStyles.card}>
+            <View
+              style={[
+                confirmModalStyles.iconCircle,
+                {
+                  backgroundColor: isInBomberoView
+                    ? "rgba(220, 38, 38, 0.14)"
+                    : "rgba(56, 189, 248, 0.14)",
+                },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name="account-switch"
+                size={28}
+                color={isInBomberoView ? "#dc2626" : "#38bdf8"}
+              />
+            </View>
+            <Text style={confirmModalStyles.title}>
+              {isInBomberoView
+                ? "VOLVER A VISTA ADMINISTRADOR"
+                : "CAMBIAR A VISTA BOMBERO"}
+            </Text>
+            <Text style={confirmModalStyles.desc}>
+              {isInBomberoView
+                ? "¿Deseas regresar al Panel de Control de Administrador?"
+                : "¿Deseas visualizar la aplicación con el rol operativo de Bombero?"}
+            </Text>
+            <View style={confirmModalStyles.actions}>
+              <TouchableOpacity
+                style={[confirmModalStyles.btn, confirmModalStyles.btnCancel]}
+                onPress={() => setViewSwitchModalVisible(false)}
+              >
+                <Text style={confirmModalStyles.btnCancelText}>CANCELAR</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  confirmModalStyles.btn,
+                  {
+                    backgroundColor: isInBomberoView ? "#dc2626" : "#0284c7",
+                  },
+                ]}
+                onPress={handleConfirmViewSwitch}
+              >
+                <Text style={confirmModalStyles.btnConfirmText}>
+                  CAMBIAR VISTA
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal de Confirmación de Cierre de Sesión */}
+      <Modal
+        visible={logoutModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setLogoutModalVisible(false)}
+      >
+        <View style={confirmModalStyles.overlay}>
+          <View style={confirmModalStyles.card}>
+            <View
+              style={[
+                confirmModalStyles.iconCircle,
+                { backgroundColor: "rgba(225, 29, 72, 0.14)" },
+              ]}
+            >
+              <MaterialCommunityIcons
+                name="logout"
+                size={28}
+                color="#e11d48"
+              />
+            </View>
+            <Text style={confirmModalStyles.title}>CERRAR SESIÓN</Text>
+            <Text style={confirmModalStyles.desc}>
+              ¿Estás seguro que deseas cerrar sesión?
+            </Text>
+            <View style={confirmModalStyles.actions}>
+              <TouchableOpacity
+                style={[confirmModalStyles.btn, confirmModalStyles.btnCancel]}
+                onPress={() => setLogoutModalVisible(false)}
+              >
+                <Text style={confirmModalStyles.btnCancelText}>CANCELAR</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  confirmModalStyles.btn,
+                  { backgroundColor: "#e11d48" },
+                ]}
+                onPress={() => {
+                  setLogoutModalVisible(false);
+                  logout();
+                }}
+              >
+                <Text style={confirmModalStyles.btnConfirmText}>CONFIRMAR</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
+
+const confirmModalStyles = StyleSheet.create({
+  overlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.75)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 20,
+  },
+  card: {
+    width: "100%",
+    maxWidth: 400,
+    backgroundColor: "#1a1c23",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#2e323d",
+    padding: 20,
+  },
+  iconCircle: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    alignItems: "center",
+    justifyContent: "center",
+    alignSelf: "center",
+    marginBottom: 14,
+  },
+  title: {
+    color: "#f8fafc",
+    fontSize: 15,
+    fontWeight: "900",
+    letterSpacing: 0.8,
+    textAlign: "center",
+    marginBottom: 8,
+  },
+  desc: {
+    color: "#94a3b8",
+    fontSize: 13,
+    lineHeight: 19,
+    textAlign: "center",
+    marginBottom: 18,
+  },
+  actions: {
+    flexDirection: "row",
+    gap: 10,
+  },
+  btn: {
+    flex: 1,
+    height: 44,
+    borderRadius: 6,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  btnCancel: {
+    backgroundColor: "#26282f",
+    borderWidth: 1,
+    borderColor: "#334155",
+  },
+  btnCancelText: {
+    color: "#cbd5e1",
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 0.8,
+  },
+  btnConfirmText: {
+    color: "#fff",
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 0.8,
+  },
+});
 
 // RF-03: Estilos del sistema de notificaciones
 const notifStyles = StyleSheet.create({

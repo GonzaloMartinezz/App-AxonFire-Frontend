@@ -176,7 +176,10 @@ export default function ProfileScreen({ navigation }) {
         </View>
         <View style={styles.topBarRight}>
           {isAdmin && (
-            <TouchableOpacity style={styles.iconBtn} onPress={() => navigation.navigate('AdminApp')}>
+            <TouchableOpacity
+              style={styles.iconBtn}
+              onPress={() => (navigation.getParent?.() || navigation).navigate('AdminApp', { screen: 'Panel' })}
+            >
               <MaterialCommunityIcons name="monitor-dashboard" size={20} color="#94a3b8" />
             </TouchableOpacity>
           )}
@@ -240,7 +243,7 @@ export default function ProfileScreen({ navigation }) {
         {isAdmin && (
           <TouchableOpacity
             style={styles.adminBanner}
-            onPress={() => navigation.navigate('AdminApp')}
+            onPress={() => (navigation.getParent?.() || navigation).navigate('AdminApp', { screen: 'Panel' })}
             activeOpacity={0.8}
           >
             <View style={styles.adminBannerLeft}>
