@@ -10,7 +10,7 @@
 //   GET /api/maps/pois      → [{ id, categoria, nombre, descripcion, latitud, longitud }]
 //   GET /alerta/rango       → alertas activas (contador del banner)
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   View,
   Text,
@@ -74,7 +74,8 @@ function normalizePoi(poi) {
   if (latitud == null || longitud == null) return null;
   if (latitud === 0 && longitud === 0) return null;
 
-  return { ...poi, latitud, longitud };
+  const categoria = String(poi?.categoria || '').trim().toUpperCase();
+  return { ...poi, categoria, latitud, longitud };
 }
 
 // Estilo táctico oscuro para Google Maps (Android)
@@ -141,7 +142,10 @@ export default function MapScreen({ navigation, route }) {
     CUARTEL_APOYO: true,
   });
 
-  const poisVisibles = pois.filter(p => capasActivas[p.categoria]);
+  const poisVisibles = useMemo(
+    () => pois.filter(p => capasActivas[p.categoria] !== false),
+    [pois, capasActivas]
+  );
 
   const [routeOrigin, setRouteOrigin] = useState('STATION'); // 'STATION' or 'USER'
 
@@ -430,9 +434,14 @@ export default function MapScreen({ navigation, route }) {
   }
 
   // ─── F3: Cargar POIs ────────────────────────────────────────────────────────
-  async function cargarPOIs() {
+  const cargarPOIs = useCallback(async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/maps/pois`, { headers });
+      const res = await fetch(`${API_BASE_URL}/api/maps/pois?t=${Date.now()}`, {
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      });
       if (res.status === 403) {
         console.warn('[MapScreen/F3] POIs no disponibles para este rol.');
         setPois([]);
@@ -452,12 +461,11 @@ export default function MapScreen({ navigation, route }) {
       console.warn('[MapScreen/F3] POIs:', err.message);
       setPois([]);
     }
-  }
+  }, [token]);
 
   // ─── Effects ────────────────────────────────────────────────────────────────
   useEffect(() => {
     cargarConfig();
-    cargarPOIs();
 
     const paramId = route?.params?.incidenteId || route?.params?.alertaId;
     if (paramId) cargarIncidente(paramId);
@@ -515,12 +523,13 @@ export default function MapScreen({ navigation, route }) {
 
   useFocusEffect(
     React.useCallback(() => {
+      cargarPOIs();
       cargarAlertasActivas();
       const intervalId = setInterval(() => {
         cargarAlertasActivas();
       }, 5000);
       return () => clearInterval(intervalId);
-    }, [token])
+    }, [token, cargarPOIs])
   );
 
   // Cargar incidente si cambian los parámetros de ruta
@@ -587,17 +596,7 @@ export default function MapScreen({ navigation, route }) {
     longitudeDelta: DEFAULT_DELTA,
   };
 
-  // ─── Render ─────────────────────────────────────────────────────────────────
-  return (
-    <View style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
-
-      {/* ── F1: Mapa nativo / Web Leaflet Map ──────────────────────────────────────── */}
-      {Platform.OS === 'web' ? (
-        <View style={StyleSheet.absoluteFill}>
-          <iframe
-            ref={iframeRef}
-            srcDoc={`
+  const webMapHtml = useMemo(() => `
               <!DOCTYPE html>
               <html>
               <head>
@@ -617,12 +616,21 @@ export default function MapScreen({ navigation, route }) {
                     border: 2px solid #fff;
                     box-shadow: 0 0 10px rgba(59, 130, 246, 0.8);
                   }
-                  .poi-marker {
-                    width: 12px;
-                    height: 12px;
+                  .poi-marker-wrap {
+                    background: transparent;
+                    border: none;
+                  }
+                  .poi-marker-badge {
+                    width: 26px;
+                    height: 26px;
                     border-radius: 50%;
                     border: 2px solid #fff;
-                    box-shadow: 0 0 6px rgba(0,0,0,0.5);
+                    box-shadow: 0 2px 6px rgba(0,0,0,0.55);
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    font-size: 13px;
+                    line-height: 1;
                   }
                   .incident-marker {
                     font-size: 24px;
@@ -657,12 +665,21 @@ export default function MapScreen({ navigation, route }) {
                   var routePolyline = null;
                   var poiMarkersGroup = null;
                   var pendingData = null;
+                  var hasFittedInitialBounds = false;
+                  var lastIncidentKey = null;
 
                   var POI_COLORS = {
                     HIDRANTE: '#1565c0',
                     SALUD: '#2e7d32',
                     MATERIAL_PELIGROSO: '#c2410c',
-                    CUARTEL_APOYO: '#37474f'
+                    CUARTEL_APOYO: '#475569'
+                  };
+
+                  var POI_EMOJIS = {
+                    HIDRANTE: '💧',
+                    SALUD: '🏥',
+                    MATERIAL_PELIGROSO: '⚠️',
+                    CUARTEL_APOYO: '🏢'
                   };
 
                   function notifyError(message) {
@@ -676,7 +693,7 @@ export default function MapScreen({ navigation, route }) {
                       return;
                     }
 
-                    map = L.map('map', { zoomControl: false }).setView([${lat}, ${lng}], 15);
+                    map = L.map('map', { zoomControl: false }).setView([${FALLBACK_LAT}, ${FALLBACK_LNG}], 15);
                     
                     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
                       maxZoom: 20,
@@ -734,16 +751,18 @@ export default function MapScreen({ navigation, route }) {
                           var plng = parseFloat(poi.longitud);
                           if (!isNaN(plat) && !isNaN(plng) && !(plat === 0 && plng === 0)) {
                             visiblePoiPoints.push([plat, plng]);
-                            var color = POI_COLORS[poi.categoria] || '#37474f';
+                            var cat = String(poi.categoria || '').toUpperCase();
+                            var color = POI_COLORS[cat] || '#475569';
+                            var emoji = POI_EMOJIS[cat] || '📍';
                             L.marker([plat, plng], {
                               icon: L.divIcon({
-                                className: 'poi-marker',
-                                html: '<div style="background-color: ' + color + '; width: 100%; height: 100%; border-radius: 50%;"></div>',
-                                iconSize: [12, 12],
-                                iconAnchor: [6, 6]
+                                className: 'poi-marker-wrap',
+                                html: '<div class="poi-marker-badge" style="background-color: ' + color + ';">' + emoji + '</div>',
+                                iconSize: [26, 26],
+                                iconAnchor: [13, 13]
                               })
                             }).addTo(poiMarkersGroup)
-                              .bindPopup('<b>' + (poi.nombre || poi.categoria) + '</b><br>' + (poi.descripcion || ''));
+                              .bindPopup('<b>' + (poi.nombre || cat) + '</b><br><span style="color:#94a3b8;font-size:11px;">' + cat.replace(/_/g, ' ') + '</span>' + (poi.descripcion ? '<br>' + poi.descripcion : ''));
                           }
                         });
                       }
@@ -776,20 +795,27 @@ export default function MapScreen({ navigation, route }) {
                       incidentMarker = null;
                     }
 
-                    // 4. Route
+                    // 4. Route & smart viewport framing (only re-fit on new route/incident or first load)
                     if (routePolyline) {
                       map.removeLayer(routePolyline);
                       routePolyline = null;
                     }
+                    var currentIncidentKey = data.incident ? (String(data.incident.latitud) + ',' + String(data.incident.longitud) + ':' + (data.routeCoords ? data.routeCoords.length : 0)) : null;
                     if (data.routeCoords && Array.isArray(data.routeCoords) && data.routeCoords.length > 1) {
                       var points = data.routeCoords.map(function(c) { return [c.latitude, c.longitude]; });
                       routePolyline = L.polyline(points, { color: '#dc2626', weight: 4 }).addTo(map);
-                      map.fitBounds(routePolyline.getBounds(), { padding: [50, 50] });
-                    } else if (data.stationCoords && !data.incident) {
+                      if (lastIncidentKey !== currentIncidentKey) {
+                        lastIncidentKey = currentIncidentKey;
+                        map.fitBounds(routePolyline.getBounds(), { padding: [50, 50] });
+                      }
+                    } else if (data.stationCoords && !data.incident && !hasFittedInitialBounds) {
+                      lastIncidentKey = null;
                       var stationPoint = [parseFloat(data.stationCoords.lat), parseFloat(data.stationCoords.lng)];
                       if (visiblePoiPoints.length > 0 && !isNaN(stationPoint[0]) && !isNaN(stationPoint[1])) {
+                        hasFittedInitialBounds = true;
                         map.fitBounds(L.latLngBounds([stationPoint].concat(visiblePoiPoints)), { padding: [70, 70], maxZoom: 15 });
                       } else if (!isNaN(stationPoint[0]) && !isNaN(stationPoint[1])) {
+                        hasFittedInitialBounds = true;
                         map.setView(stationPoint, 15);
                       }
                     }
@@ -847,7 +873,19 @@ export default function MapScreen({ navigation, route }) {
                 </script>
               </body>
               </html>
-            `}
+            `, []);
+
+  // ─── Render ─────────────────────────────────────────────────────────────────
+  return (
+    <View style={styles.container}>
+      <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
+
+      {/* ── F1: Mapa nativo / Web Leaflet Map ──────────────────────────────────────── */}
+      {Platform.OS === 'web' ? (
+        <View style={StyleSheet.absoluteFill}>
+          <iframe
+            ref={iframeRef}
+            srcDoc={webMapHtml}
             style={{ border: 0, width: '100%', height: '100%' }}
           />
         </View>
@@ -898,7 +936,7 @@ export default function MapScreen({ navigation, route }) {
                     longitude: parseFloat(poi.longitud),
                   }}
                   anchor={{ x: 0.5, y: 0.5 }}
-                  tracksViewChanges={false}
+                  tracksViewChanges={Platform.OS === 'android'}
                 >
                   <View style={[styles.poiMarker, { backgroundColor: color }]}>
                     <MaterialCommunityIcons name={icon} size={14} color="#fff" />
