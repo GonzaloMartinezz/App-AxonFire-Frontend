@@ -42,19 +42,21 @@ const NativeMap = React.forwardRef((props, ref) => {
 
   useImperativeHandle(ref, () => ({
     animateToRegion: (region) => {
-      if (iframeRef.current && iframeRef.current.contentWindow) {
+      if (iframeRef.current && iframeRef.current.contentWindow && region) {
         iframeRef.current.contentWindow.postMessage({
           type: 'ANIMATE_TO_REGION',
           latitude: region.latitude,
           longitude: region.longitude,
+          zoom: region.zoom,
         }, '*');
       }
     },
     animateCamera: (camera) => {
-      if (iframeRef.current && iframeRef.current.contentWindow) {
+      if (iframeRef.current && iframeRef.current.contentWindow && camera?.center) {
         iframeRef.current.contentWindow.postMessage({
           type: 'ANIMATE_CAMERA',
           center: camera.center,
+          zoom: camera.zoom,
         }, '*');
       }
     },
@@ -89,6 +91,10 @@ const NativeMap = React.forwardRef((props, ref) => {
           attribution: '&copy; OpenStreetMap'
         }).addTo(map);
 
+        map.on('click', function(e) {
+          map.panTo(e.latlng);
+        });
+
         map.on('movestart', function() {
           window.parent.postMessage({ type: 'REGION_CHANGE' }, '*');
         });
@@ -104,10 +110,11 @@ const NativeMap = React.forwardRef((props, ref) => {
 
         window.addEventListener('message', function(event) {
           var data = event.data;
-          if (data.type === 'ANIMATE_TO_REGION') {
-            map.setView([data.latitude, data.longitude], 15, { animate: true, duration: 0.5 });
-          } else if (data.type === 'ANIMATE_CAMERA') {
-            map.setView([data.center.latitude, data.center.longitude], 15, { animate: true, duration: 0.5 });
+          if (!data) return;
+          if (data.type === 'ANIMATE_TO_REGION' && data.latitude != null && data.longitude != null) {
+            map.setView([data.latitude, data.longitude], data.zoom || 15, { animate: true, duration: 0.5 });
+          } else if (data.type === 'ANIMATE_CAMERA' && data.center) {
+            map.setView([data.center.latitude, data.center.longitude], data.zoom || 16, { animate: true, duration: 0.5 });
           }
         });
       </script>

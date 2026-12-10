@@ -60,42 +60,82 @@ export default function LocationPicker({
 
   const searchTimeoutRef = useRef(null);
   const geocodeTimeoutRef = useRef(null);
+  const manualCoordsTimeoutRef = useRef(null);
+  const programmaticResetTimeoutRef = useRef(null);
   const isProgrammaticRef = useRef(false);
+  const isEditingManualRef = useRef(false);
   const targetLocationRef = useRef(null);
   const lastGeocodedCoordsRef = useRef({ latitude: null, longitude: null });
+  const lastEmittedCoordsRef = useRef({ latitude: null, longitude: null });
+
+  const markProgrammaticMove = (targetLat, targetLng) => {
+    isProgrammaticRef.current = true;
+    targetLocationRef.current = { latitude: targetLat, longitude: targetLng };
+    if (programmaticResetTimeoutRef.current) {
+      clearTimeout(programmaticResetTimeoutRef.current);
+    }
+    programmaticResetTimeoutRef.current = setTimeout(() => {
+      isProgrammaticRef.current = false;
+    }, 900);
+  };
+
+  const emitLocationSelect = (payload) => {
+    lastEmittedCoordsRef.current = {
+      latitude: payload.latitude,
+      longitude: payload.longitude,
+    };
+    onLocationSelect?.(payload);
+  };
 
   // Cleanup
   useEffect(() => {
     return () => {
       if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
       if (geocodeTimeoutRef.current) clearTimeout(geocodeTimeoutRef.current);
+      if (manualCoordsTimeoutRef.current) clearTimeout(manualCoordsTimeoutRef.current);
+      if (programmaticResetTimeoutRef.current) clearTimeout(programmaticResetTimeoutRef.current);
     };
   }, []);
 
-  // Initialize map only once if initialLocation is provided
+  // Sincronizar cambios externos en initialLocation (ej. recomendaciones o actualización async)
   useEffect(() => {
-    if (initialLocation?.latitude != null && initialLocation?.longitude != null) {
-      const lat = initialLocation.latitude;
-      const lng = initialLocation.longitude;
+    const rawLat = initialLocation?.latitude;
+    const rawLng = initialLocation?.longitude;
+    const lat = typeof rawLat === 'number' ? rawLat : parseFloat(rawLat);
+    const lng = typeof rawLng === 'number' ? rawLng : parseFloat(rawLng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+    const lastEmitted = lastEmittedCoordsRef.current;
+    const isEchoFromSelf =
+      lastEmitted.latitude !== null &&
+      lastEmitted.longitude !== null &&
+      Math.abs(lat - lastEmitted.latitude) < 0.00001 &&
+      Math.abs(lng - lastEmitted.longitude) < 0.00001;
+
+    if (isEchoFromSelf) return;
+
+    if (!isEditingManualRef.current) {
       setManualLat(String(lat));
       setManualLng(String(lng));
-      isProgrammaticRef.current = true;
-      targetLocationRef.current = { latitude: lat, longitude: lng };
-      lastGeocodedCoordsRef.current = { latitude: lat, longitude: lng };
-      // Small delay to ensure MapView is ready
-      setTimeout(() => {
-        mapRef.current?.animateToRegion(
-          {
-            latitude: lat,
-            longitude: lng,
-            latitudeDelta: 0.004,
-            longitudeDelta: 0.004,
-          },
-          500
-        );
-      }, 300);
     }
-  }, []); // Only run on mount
+    markProgrammaticMove(lat, lng);
+    lastGeocodedCoordsRef.current = { latitude: lat, longitude: lng };
+    lastEmittedCoordsRef.current = { latitude: lat, longitude: lng };
+
+    const timer = setTimeout(() => {
+      mapRef.current?.animateToRegion(
+        {
+          latitude: lat,
+          longitude: lng,
+          latitudeDelta: 0.004,
+          longitudeDelta: 0.004,
+        },
+        500
+      );
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [initialLocation?.latitude, initialLocation?.longitude]);
 
   const reverseGeocode = async (lat, lng) => {
     targetLocationRef.current = null;
@@ -180,13 +220,13 @@ export default function LocationPicker({
       if (resolvedAddress) {
         setSearchQuery(resolvedAddress);
         setSelectedAddress(resolvedAddress);
-        onLocationSelect?.({
+        emitLocationSelect({
           latitude: lat,
           longitude: lng,
           address: resolvedAddress,
         });
       } else {
-        onLocationSelect?.({
+        emitLocationSelect({
           latitude: lat,
           longitude: lng,
           address: `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
@@ -194,7 +234,7 @@ export default function LocationPicker({
       }
     } catch (error) {
       console.warn('Error en reverse geocoding:', error);
-      onLocationSelect?.({
+      emitLocationSelect({
         latitude: lat,
         longitude: lng,
         address: `${lat.toFixed(6)}, ${lng.toFixed(6)}`,
@@ -353,9 +393,8 @@ export default function LocationPicker({
     setManualLat(String(lat.toFixed(6)));
     setManualLng(String(lng.toFixed(6)));
 
-    targetLocationRef.current = { latitude: lat, longitude: lng };
     lastGeocodedCoordsRef.current = { latitude: lat, longitude: lng };
-    isProgrammaticRef.current = true;
+    markProgrammaticMove(lat, lng);
     mapRef.current?.animateCamera(
       {
         center: { latitude: lat, longitude: lng },
@@ -364,7 +403,7 @@ export default function LocationPicker({
       { duration: 500 }
     );
 
-    onLocationSelect?.({
+    emitLocationSelect({
       latitude: lat,
       longitude: lng,
       address,
@@ -449,9 +488,8 @@ export default function LocationPicker({
       }
 
       if (lat !== null && lng !== null) {
-        targetLocationRef.current = { latitude: lat, longitude: lng };
         lastGeocodedCoordsRef.current = { latitude: lat, longitude: lng };
-        isProgrammaticRef.current = true;
+        markProgrammaticMove(lat, lng);
         mapRef.current?.animateCamera(
           {
             center: { latitude: lat, longitude: lng },
@@ -465,7 +503,7 @@ export default function LocationPicker({
 
         // Conservar exactamente la dirección que el usuario ingresó
         setSelectedAddress(searchQuery);
-        onLocationSelect?.({
+        emitLocationSelect({
           latitude: lat,
           longitude: lng,
           address: searchQuery,
@@ -488,8 +526,6 @@ export default function LocationPicker({
     setIsMapMoving(false);
     const lat = newRegion.latitude;
     const lng = newRegion.longitude;
-    setManualLat(String(lat.toFixed(6)));
-    setManualLng(String(lng.toFixed(6)));
 
     const wasProgrammatic = isProgrammaticRef.current;
 
@@ -505,6 +541,14 @@ export default function LocationPicker({
 
     if (wasProgrammatic) {
       isProgrammaticRef.current = false;
+      if (programmaticResetTimeoutRef.current) {
+        clearTimeout(programmaticResetTimeoutRef.current);
+      }
+    }
+
+    if (!isEditingManualRef.current && !wasProgrammatic) {
+      setManualLat(String(lat.toFixed(6)));
+      setManualLng(String(lng.toFixed(6)));
     }
 
     const lastGeo = lastGeocodedCoordsRef.current;
@@ -513,59 +557,83 @@ export default function LocationPicker({
       Math.abs(lat - lastGeo.latitude) > 0.00005 ||
       Math.abs(lng - lastGeo.longitude) > 0.00005;
 
-    onLocationSelect?.({
+    if (!isEditingManualRef.current && !wasProgrammatic) {
+      emitLocationSelect({
+        latitude: lat,
+        longitude: lng,
+        address: selectedAddress || searchQuery,
+      });
+    }
+
+    if (!wasProgrammatic && !isCloseToTarget && hasMovedSignificantly && !isEditingManualRef.current) {
+      debouncedReverseGeocode(lat, lng);
+    }
+  };
+
+  const applyManualCoords = (lat, lng) => {
+    lastGeocodedCoordsRef.current = { latitude: lat, longitude: lng };
+    markProgrammaticMove(lat, lng);
+    mapRef.current?.animateCamera(
+      {
+        center: { latitude: lat, longitude: lng },
+        zoom: 16,
+      },
+      { duration: 300 }
+    );
+    emitLocationSelect({
       latitude: lat,
       longitude: lng,
       address: selectedAddress || searchQuery,
     });
+    debouncedReverseGeocode(lat, lng);
+  };
 
-    if (!wasProgrammatic && !isCloseToTarget && hasMovedSignificantly) {
-      debouncedReverseGeocode(lat, lng);
+  const scheduleManualCoordUpdate = (latText, lngText, immediate = false) => {
+    if (manualCoordsTimeoutRef.current) clearTimeout(manualCoordsTimeoutRef.current);
+
+    const trimmedLat = String(latText).trim();
+    const trimmedLng = String(lngText).trim();
+    if (!trimmedLat || !trimmedLng || trimmedLat.endsWith('.') || trimmedLng.endsWith('.') || trimmedLat === '-' || trimmedLng === '-') {
+      return;
     }
+
+    const lat = Number(trimmedLat);
+    const lng = Number(trimmedLng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
+
+    if (immediate) {
+      const lastEmitted = lastEmittedCoordsRef.current;
+      const changed =
+        lastEmitted.latitude === null ||
+        Math.abs(lat - lastEmitted.latitude) > 0.00001 ||
+        Math.abs(lng - lastEmitted.longitude) > 0.00001;
+      if (changed) {
+        applyManualCoords(lat, lng);
+      }
+      return;
+    }
+
+    manualCoordsTimeoutRef.current = setTimeout(() => {
+      applyManualCoords(lat, lng);
+    }, 650);
   };
 
   const handleManualLatChange = (text) => {
+    isEditingManualRef.current = true;
     setManualLat(text);
-    const lat = parseFloat(text);
-    const lng = parseFloat(manualLng);
-    if (!isNaN(lat) && !isNaN(lng)) {
-      isProgrammaticRef.current = true;
-      mapRef.current?.animateCamera(
-        {
-          center: { latitude: lat, longitude: lng },
-          zoom: 16,
-        },
-        { duration: 300 }
-      );
-      onLocationSelect?.({
-        latitude: lat,
-        longitude: lng,
-        address: selectedAddress || searchQuery,
-      });
-      debouncedReverseGeocode(lat, lng);
-    }
+    scheduleManualCoordUpdate(text, manualLng, false);
   };
 
   const handleManualLngChange = (text) => {
+    isEditingManualRef.current = true;
     setManualLng(text);
-    const lat = parseFloat(manualLat);
-    const lng = parseFloat(text);
-    if (!isNaN(lat) && !isNaN(lng)) {
-      isProgrammaticRef.current = true;
-      mapRef.current?.animateCamera(
-        {
-          center: { latitude: lat, longitude: lng },
-          zoom: 16,
-        },
-        { duration: 300 }
-      );
-      onLocationSelect?.({
-        latitude: lat,
-        longitude: lng,
-        address: selectedAddress || searchQuery,
-      });
-      debouncedReverseGeocode(lat, lng);
-    }
+    scheduleManualCoordUpdate(manualLat, text, false);
+  };
+
+  const handleManualCoordBlur = () => {
+    isEditingManualRef.current = false;
+    scheduleManualCoordUpdate(manualLat, manualLng, true);
   };
 
   return (
@@ -662,6 +730,8 @@ export default function LocationPicker({
           <TextInput
             style={styles.coordInputField}
             value={manualLat}
+            onFocus={() => { isEditingManualRef.current = true; }}
+            onBlur={handleManualCoordBlur}
             onChangeText={handleManualLatChange}
             placeholder="-26.8083"
             placeholderTextColor="#52525b"
@@ -673,6 +743,8 @@ export default function LocationPicker({
           <TextInput
             style={styles.coordInputField}
             value={manualLng}
+            onFocus={() => { isEditingManualRef.current = true; }}
+            onBlur={handleManualCoordBlur}
             onChangeText={handleManualLngChange}
             placeholder="-65.2176"
             placeholderTextColor="#52525b"

@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: axon-fire-web
+    runtime: static
+    buildCommand: npm install && npm run build:web
+    staticPublishPath: dist
+    envVars:
+      - key: EXPO_PUBLIC_API_BASE_URL
+        value: https://axon-fire-back.onrender.com
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

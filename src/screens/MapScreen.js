@@ -67,6 +67,14 @@ function parseCoordinate(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function showFeedback(title, message) {
+  if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.alert === 'function') {
+    window.alert(`${title}\n\n${message}`);
+  } else {
+    Alert.alert(title, message);
+  }
+}
+
 function normalizePoi(poi) {
   const latitud = parseCoordinate(poi?.latitud ?? poi?.latitude ?? poi?.lat);
   const longitud = parseCoordinate(poi?.longitud ?? poi?.longitude ?? poi?.lng);
@@ -108,6 +116,8 @@ export default function MapScreen({ navigation, route }) {
 
   const mapRef = useRef(null);
   const iframeRef = useRef(null);
+  const lastFittedRouteKeyRef = useRef(null);
+  const latestWebStateRef = useRef(null);
 
   // Animaciones
   const bannerPulseAnim = useRef(new Animated.Value(1)).current;
@@ -118,12 +128,15 @@ export default function MapScreen({ navigation, route }) {
   const [coords, setCoords] = useState(null);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState(null);
-  const [mapaListo, setMapaListo] = useState(Platform.OS === 'web');
+  const [webMapError, setWebMapError] = useState(null);
+  const [webMapKey, setWebMapKey] = useState(0);
+  const [mapaListo, setMapaListo] = useState(false);
   const [currentRegion, setCurrentRegion] = useState(null);
   const [alertasActivas, setAlertasActivas] = useState(0);
 
   // Ubicación del usuario
   const [locationGranted, setLocationGranted] = useState(false);
+  const [userCoords, setUserCoords] = useState(null);
 
   // F2: Incidente
   const [incidente, setIncidente] = useState(null);
@@ -149,13 +162,19 @@ export default function MapScreen({ navigation, route }) {
 
   const [routeOrigin, setRouteOrigin] = useState('STATION'); // 'STATION' or 'USER'
 
-  const headers = {
+  const headers = useMemo(() => ({
     'Content-Type': 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
+  }), [token]);
 
   // ─── Handlers de autenticación ──────────────────────────────────────────────
   const handleLogout = () => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      if (window.confirm('¿Deseas cerrar sesión?')) {
+        logout();
+      }
+      return;
+    }
     Alert.alert('Cerrar Sesión', '¿Deseas cerrar sesión?', [
       { text: 'Cancelar', style: 'cancel' },
       { text: 'Salir', style: 'destructive', onPress: () => logout() },
@@ -164,14 +183,23 @@ export default function MapScreen({ navigation, route }) {
 
   const abrirNavegacionGPS = () => {
     if (!incidente) {
-      Alert.alert('Sin incidente', 'No hay ningún incidente activo seleccionado.');
+      showFeedback('Sin incidente', 'No hay ningún incidente activo seleccionado.');
       return;
     }
     const { latitud, longitud, direccion_exacta } = incidente;
+    if (!Number.isFinite(Number(latitud)) || !Number.isFinite(Number(longitud))) {
+      showFeedback('Ubicación inválida', 'El incidente seleccionado no tiene coordenadas válidas.');
+      return;
+    }
     const address = direccion_exacta || '';
     const hasNumber = /\b\d+\b/.test(address);
     const destination = hasNumber ? encodeURIComponent(address) : `${latitud},${longitud}`;
     const url = `https://www.google.com/maps/dir/?api=1&destination=${destination}&travelmode=driving`;
+
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.open === 'function') {
+      window.open(url, '_blank', 'noopener,noreferrer');
+      return;
+    }
 
     Linking.canOpenURL(url)
       .then((supported) => {
@@ -185,7 +213,7 @@ export default function MapScreen({ navigation, route }) {
         }
       })
       .catch(() => {
-        Alert.alert('Error', 'No se pudo abrir la aplicación de mapas.');
+        showFeedback('Error', 'No se pudo abrir la aplicación de mapas.');
       });
   };
 
@@ -211,10 +239,12 @@ export default function MapScreen({ navigation, route }) {
   async function centerOnUser() {
     try {
       const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      const nextUserCoords = { lat: loc.coords.latitude, lng: loc.coords.longitude };
+      setUserCoords(nextUserCoords);
       if (Platform.OS === 'web') {
         iframeRef.current?.contentWindow?.postMessage({
           type: 'CENTER_USER',
-          userCoords: { lat: loc.coords.latitude, lng: loc.coords.longitude }
+          userCoords: nextUserCoords
         }, '*');
       } else {
         mapRef.current?.animateToRegion({
@@ -225,7 +255,7 @@ export default function MapScreen({ navigation, route }) {
         }, 500);
       }
     } catch (e) {
-      Alert.alert('Ubicación', 'No se pudo obtener tu ubicación actual.');
+      showFeedback('Ubicación', 'No se pudo obtener tu ubicación actual.');
     }
   }
 
@@ -296,20 +326,30 @@ export default function MapScreen({ navigation, route }) {
 
   // ─── F1: Ubicación del usuario ──────────────────────────────────────────────
   useEffect(() => {
+    let active = true;
     (async () => {
       try {
         const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status === 'granted') {
+        if (active && status === 'granted') {
           setLocationGranted(true);
+          try {
+            const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+            if (active && loc?.coords) {
+              setUserCoords({ lat: loc.coords.latitude, lng: loc.coords.longitude });
+            }
+          } catch (_) {
+            // La ubicación inicial es opcional; si falla no bloquea el mapa
+          }
         }
       } catch (e) {
         console.warn('Error requesting location permission:', e);
       }
     })();
+    return () => { active = false; };
   }, []);
 
   // ─── F1: GET /api/maps/config ───────────────────────────────────────────────
-  async function cargarConfig() {
+  const cargarConfig = useCallback(async () => {
     setCargando(true);
     setError(null);
     try {
@@ -321,20 +361,14 @@ export default function MapScreen({ navigation, route }) {
         throw new Error('Coordenadas inválidas en la respuesta del servidor.');
       }
       setCoords({ latitud: data.latitud, longitud: data.longitud });
-      if (Platform.OS === 'web') {
-        setMapaListo(true);
-      }
     } catch (err) {
       console.warn('Error al cargar config de mapa:', err.message);
-      setCoords({ latitud: FALLBACK_LAT, longitud: FALLBACK_LNG });
-      setMapaListo(true);
-      if (Platform.OS !== 'web') {
-        setError(err.message);
-      }
+      setCoords(prev => prev || { latitud: FALLBACK_LAT, longitud: FALLBACK_LNG });
+      setError(err.message);
     } finally {
       setCargando(false);
     }
-  }
+  }, [headers]);
 
   // ─── F1: Contador de alertas activas ────────────────────────────────────────
   async function cargarAlertasActivas() {
@@ -369,12 +403,26 @@ export default function MapScreen({ navigation, route }) {
     if (!idIncidente) return;
     try {
       const res = await fetch(`${API_BASE_URL}/api/maps/incidents/${idIncidente}`, { headers });
+      if (res.status === 404) {
+        const pinnedId = route?.params?.incidenteId || route?.params?.alertaId;
+        if (pinnedId && String(pinnedId) === String(idIncidente)) {
+          navigation.setParams({ alertaId: undefined, incidenteId: undefined });
+        }
+        return;
+      }
       if (!res.ok) return;
       const data = await res.json();
       const lat = parseFloat(data.latitud);
       const lng = parseFloat(data.longitud);
       if (!isNaN(lat) && !isNaN(lng)) {
-        setIncidente({ ...data, latitud: lat, longitud: lng });
+        const resolvedId = data.id || data.id_alerta || idIncidente;
+        setIncidente({
+          ...data,
+          id: resolvedId,
+          id_alerta: data.id_alerta || resolvedId,
+          latitud: lat,
+          longitud: lng,
+        });
       }
       cargarResponders(idIncidente);
     } catch (_) { }
@@ -401,7 +449,7 @@ export default function MapScreen({ navigation, route }) {
   }
 
   // ─── F2: Ruta cuartel → incidente (OSRM) ───────────────────────────────────
-  async function fetchRoute(cuartelLat, cuartelLng, incLat, incLng) {
+  async function fetchRoute(cuartelLat, cuartelLng, incLat, incLng, routeKey) {
     try {
       const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${cuartelLng},${cuartelLat};${incLng},${incLat}?overview=full&geometries=geojson`;
       const res = await fetch(osrmUrl);
@@ -414,8 +462,9 @@ export default function MapScreen({ navigation, route }) {
         }));
         setRouteCoords(routePoints);
 
-        // Ajustar cámara para ver toda la ruta
-        if (mapRef.current && routePoints.length > 1) {
+        // Ajustar cámara para ver toda la ruta solo cuando cambia el incidente/origen
+        if (mapRef.current && routePoints.length > 1 && lastFittedRouteKeyRef.current !== routeKey) {
+          lastFittedRouteKeyRef.current = routeKey;
           mapRef.current.fitToCoordinates(routePoints, {
             edgePadding: { top: 120, right: 60, bottom: 120, left: 60 },
             animated: true,
@@ -466,10 +515,18 @@ export default function MapScreen({ navigation, route }) {
   // ─── Effects ────────────────────────────────────────────────────────────────
   useEffect(() => {
     cargarConfig();
+  }, [cargarConfig]);
 
-    const paramId = route?.params?.incidenteId || route?.params?.alertaId;
-    if (paramId) cargarIncidente(paramId);
-  }, []);
+  latestWebStateRef.current = coords
+    ? {
+        type: 'UPDATE_STATE',
+        stationCoords: { lat: coords.latitud, lng: coords.longitud },
+        pois: poisVisibles,
+        incident: incidente,
+        routeCoords,
+        userCoords,
+      }
+    : null;
 
   // Sincronización Leaflet en Web y manejo del evento MAP_READY
   useEffect(() => {
@@ -478,17 +535,13 @@ export default function MapScreen({ navigation, route }) {
     const handleIframeMessage = (e) => {
       if (e.data && e.data.type === 'MAP_READY') {
         setMapaListo(true);
-        if (iframeRef.current && iframeRef.current.contentWindow && coords) {
-          iframeRef.current.contentWindow.postMessage({
-            type: 'UPDATE_STATE',
-            stationCoords: { lat: coords.latitud, lng: coords.longitud },
-            pois: poisVisibles,
-            incident: incidente,
-            routeCoords: routeCoords
-          }, '*');
+        setWebMapError(null);
+        if (iframeRef.current && iframeRef.current.contentWindow && latestWebStateRef.current) {
+          iframeRef.current.contentWindow.postMessage(latestWebStateRef.current, '*');
         }
       } else if (e.data && e.data.type === 'MAP_ERROR') {
         console.warn('[MapScreen/WebLeaflet]', e.data.message);
+        setWebMapError(e.data.message || 'No se pudo inicializar el mapa web.');
       }
     };
 
@@ -500,26 +553,20 @@ export default function MapScreen({ navigation, route }) {
         }
       };
     }
-  }, [coords, poisVisibles, incidente, routeCoords]);
+  }, []);
 
   useEffect(() => {
     if (Platform.OS !== 'web' || !coords) return;
 
     const sendStateUpdate = () => {
-      if (iframeRef.current && iframeRef.current.contentWindow) {
-        iframeRef.current.contentWindow.postMessage({
-          type: 'UPDATE_STATE',
-          stationCoords: { lat: coords.latitud, lng: coords.longitud },
-          pois: poisVisibles,
-          incident: incidente,
-          routeCoords: routeCoords
-        }, '*');
+      if (iframeRef.current && iframeRef.current.contentWindow && latestWebStateRef.current) {
+        iframeRef.current.contentWindow.postMessage(latestWebStateRef.current, '*');
       }
     };
 
     const timeout = setTimeout(sendStateUpdate, 150);
     return () => clearTimeout(timeout);
-  }, [coords, poisVisibles, incidente, routeCoords]);
+  }, [coords, poisVisibles, incidente, routeCoords, userCoords, mapaListo]);
 
   useFocusEffect(
     React.useCallback(() => {
@@ -549,8 +596,10 @@ export default function MapScreen({ navigation, route }) {
     } else if (!paramId && alertasData.length === 0 && incidente) {
       setIncidente(null);
       setRouteCoords([]);
+      setResponders([]);
+      lastFittedRouteKeyRef.current = null;
     }
-  }, [alertasData]);
+  }, [alertasData, route?.params?.incidenteId, route?.params?.alertaId, incidente?.id, incidente?.id_alerta]);
 
   // Dibujar ruta cuando hay incidente + coordenadas
   useEffect(() => {
@@ -567,8 +616,9 @@ export default function MapScreen({ navigation, route }) {
           const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
           originLat = loc.coords.latitude;
           originLng = loc.coords.longitude;
+          setUserCoords({ lat: originLat, lng: originLng });
         } catch (e) {
-          Alert.alert('Error', 'No se pudo obtener tu ubicación actual.');
+          showFeedback('Error', 'No se pudo obtener tu ubicación actual.');
           setRouteOrigin('STATION');
           return;
         }
@@ -579,11 +629,15 @@ export default function MapScreen({ navigation, route }) {
         return;
       }
 
-      fetchRoute(originLat, originLng, incidente.latitud, incidente.longitud);
+      const incId = incidente.id || incidente.id_alerta || `${incidente.latitud},${incidente.longitud}`;
+      fetchRoute(originLat, originLng, incidente.latitud, incidente.longitud, `${incId}:${routeOrigin}`);
     }
 
     updateRoute();
   }, [incidente, coords, routeOrigin, locationGranted]);
+
+  const pinnedParamId = route?.params?.incidenteId || route?.params?.alertaId;
+  const isInAdminTabs = Boolean(navigation.getState()?.routeNames?.includes('Asistencia'));
 
   // ─── Valores derivados ──────────────────────────────────────────────────────
   const lat = coords?.latitud ?? FALLBACK_LAT;
@@ -615,6 +669,14 @@ export default function MapScreen({ navigation, route }) {
                     border-radius: 50%;
                     border: 2px solid #fff;
                     box-shadow: 0 0 10px rgba(59, 130, 246, 0.8);
+                  }
+                  .user-marker {
+                    background-color: #22c55e;
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 50%;
+                    border: 2.5px solid #fff;
+                    box-shadow: 0 0 12px rgba(34, 197, 94, 0.9);
                   }
                   .poi-marker-wrap {
                     background: transparent;
@@ -661,12 +723,41 @@ export default function MapScreen({ navigation, route }) {
                 <script>
                   var map = null;
                   var stationMarker = null;
+                  var userMarker = null;
                   var incidentMarker = null;
                   var routePolyline = null;
                   var poiMarkersGroup = null;
                   var pendingData = null;
                   var hasFittedInitialBounds = false;
                   var lastIncidentKey = null;
+
+                  function escapeHtml(value) {
+                    return String(value == null ? '' : value)
+                      .replace(/&/g, '&amp;')
+                      .replace(/</g, '&lt;')
+                      .replace(/>/g, '&gt;')
+                      .replace(/"/g, '&quot;')
+                      .replace(/'/g, '&#39;');
+                  }
+
+                  function updateUserMarker(lat, lng) {
+                    if (!map) return;
+                    var ulat = parseFloat(lat);
+                    var ulng = parseFloat(lng);
+                    if (isNaN(ulat) || isNaN(ulng)) return;
+                    if (!userMarker) {
+                      userMarker = L.marker([ulat, ulng], {
+                        zIndexOffset: 900,
+                        icon: L.divIcon({
+                          className: 'user-marker',
+                          iconSize: [14, 14],
+                          iconAnchor: [7, 7]
+                        })
+                      }).addTo(map).bindPopup('<b>Tu ubicación</b>');
+                    } else {
+                      userMarker.setLatLng([ulat, ulng]);
+                    }
+                  }
 
                   var POI_COLORS = {
                     HIDRANTE: '#1565c0',
@@ -762,10 +853,15 @@ export default function MapScreen({ navigation, route }) {
                                 iconAnchor: [13, 13]
                               })
                             }).addTo(poiMarkersGroup)
-                              .bindPopup('<b>' + (poi.nombre || cat) + '</b><br><span style="color:#94a3b8;font-size:11px;">' + cat.replace(/_/g, ' ') + '</span>' + (poi.descripcion ? '<br>' + poi.descripcion : ''));
+                              .bindPopup('<b>' + escapeHtml(poi.nombre || cat) + '</b><br><span style="color:#94a3b8;font-size:11px;">' + escapeHtml(cat.replace(/_/g, ' ')) + '</span>' + (poi.descripcion ? '<br>' + escapeHtml(poi.descripcion) : ''));
                           }
                         });
                       }
+                    }
+
+                    // 2b. User location marker
+                    if (data.userCoords) {
+                      updateUserMarker(data.userCoords.lat, data.userCoords.lng);
                     }
 
                     // 3. Incident
@@ -785,7 +881,7 @@ export default function MapScreen({ navigation, route }) {
                         } else {
                           incidentMarker.setLatLng([ilat, ilng]);
                         }
-                        incidentMarker.bindPopup('<b>🔥 ' + (data.incident.tipo_emergencia || 'Incidente') + '</b><br>' + (data.incident.direccion_exacta || ''));
+                        incidentMarker.bindPopup('<b>🔥 ' + escapeHtml(data.incident.tipo_emergencia || 'Incidente') + '</b><br>' + escapeHtml(data.incident.direccion_exacta || ''));
                       } else if (incidentMarker) {
                         map.removeLayer(incidentMarker);
                         incidentMarker = null;
@@ -800,7 +896,7 @@ export default function MapScreen({ navigation, route }) {
                       map.removeLayer(routePolyline);
                       routePolyline = null;
                     }
-                    var currentIncidentKey = data.incident ? (String(data.incident.latitud) + ',' + String(data.incident.longitud) + ':' + (data.routeCoords ? data.routeCoords.length : 0)) : null;
+                    var currentIncidentKey = data.incident ? (String(data.incident.id || '') + ':' + String(data.incident.latitud) + ',' + String(data.incident.longitud) + ':' + (data.routeCoords ? data.routeCoords.length : 0)) : null;
                     if (data.routeCoords && Array.isArray(data.routeCoords) && data.routeCoords.length > 1) {
                       var points = data.routeCoords.map(function(c) { return [c.latitude, c.longitude]; });
                       routePolyline = L.polyline(points, { color: '#dc2626', weight: 4 }).addTo(map);
@@ -841,6 +937,7 @@ export default function MapScreen({ navigation, route }) {
                       }
                     } else if (data.type === 'CENTER_USER') {
                       if (map && data.userCoords) {
+                        updateUserMarker(data.userCoords.lat, data.userCoords.lng);
                         map.setView([parseFloat(data.userCoords.lat), parseFloat(data.userCoords.lng)], 15);
                       }
                     }
@@ -884,6 +981,7 @@ export default function MapScreen({ navigation, route }) {
       {Platform.OS === 'web' ? (
         <View style={StyleSheet.absoluteFill}>
           <iframe
+            key={`web-map-${webMapKey}`}
             ref={iframeRef}
             srcDoc={webMapHtml}
             style={{ border: 0, width: '100%', height: '100%' }}
@@ -1013,7 +1111,7 @@ export default function MapScreen({ navigation, route }) {
         {mapaListo && alertasActivas > 0 && (
           <TouchableOpacity 
             style={styles.bannerAlertas}
-            onPress={() => navigation.navigate(user?.rol === 'ADMIN' ? 'Asistencia' : 'Emergencia')}
+            onPress={() => navigation.navigate(isInAdminTabs ? 'Asistencia' : 'Emergencia')}
             activeOpacity={0.8}
           >
             <Animated.View style={[styles.puntoPulso, { opacity: bannerPulseAnim }]} />
@@ -1026,7 +1124,27 @@ export default function MapScreen({ navigation, route }) {
         {incidente && (
           <View style={styles.missionCard}>
             <View style={styles.missionLeft}>
-              <Text style={styles.missionLabel}>ESTADO DE MISIÓN</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 2 }}>
+                <Text style={styles.missionLabel}>ESTADO DE MISIÓN</Text>
+                {pinnedParamId ? (
+                  <TouchableOpacity
+                    onPress={() => navigation.setParams({ alertaId: undefined, incidenteId: undefined })}
+                    hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 4,
+                      backgroundColor: 'rgba(56, 189, 248, 0.16)',
+                      paddingHorizontal: 6,
+                      paddingVertical: 2,
+                      borderRadius: 6,
+                    }}
+                  >
+                    <Text style={{ color: '#38bdf8', fontSize: 9, fontWeight: '800' }}>EN VIVO</Text>
+                    <MaterialCommunityIcons name="close" size={11} color="#38bdf8" />
+                  </TouchableOpacity>
+                ) : null}
+              </View>
               <View style={styles.missionStatusRow}>
                 <View style={styles.statusDotRed} />
                 <View style={{ flex: 1 }}>
@@ -1156,38 +1274,30 @@ export default function MapScreen({ navigation, route }) {
 
 
 
-      {/* ── F1: Pantalla de Carga y Error (Bloqueante) ─────────────────────────── */}
-      {(cargando || !mapaListo || error) && (
+      {/* ── F1: Pantalla de Carga y Error fatal de motor de mapa ───────────────── */}
+      {(cargando || !mapaListo || Boolean(webMapError)) && (
         <View style={styles.overlayLoading}>
-          {error && !cargando ? (
+          {webMapError ? (
             <View style={{ alignItems: 'center', paddingHorizontal: 32 }}>
-              <MaterialCommunityIcons name="cloud-off-outline" size={48} color="#fca5a5" />
+              <MaterialCommunityIcons name="map-marker-alert-outline" size={48} color="#fca5a5" />
               <Text style={[styles.overlayTitulo, { color: '#fca5a5', marginTop: 12 }]}>
-                Error de Conexión
+                Error al cargar el mapa
               </Text>
               <Text style={[styles.overlaySubtitulo, { marginTop: 8 }]}>
-                {error}
+                {webMapError}
               </Text>
 
               <TouchableOpacity
                 style={styles.errorBotonReintentar}
-                onPress={cargarConfig}
+                onPress={() => {
+                  setWebMapError(null);
+                  setMapaListo(false);
+                  setWebMapKey(prev => prev + 1);
+                }}
                 activeOpacity={0.8}
               >
                 <MaterialCommunityIcons name="refresh" size={20} color="#fff" />
                 <Text style={styles.errorBotonTexto}>REINTENTAR</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={{ marginTop: 24, padding: 8 }}
-                onPress={() => {
-                  setError(null);
-                  setMapaListo(true);
-                }}
-              >
-                <Text style={[styles.overlaySubtitulo, { textDecorationLine: 'underline' }]}>
-                  Forzar inicio en modo offline
-                </Text>
               </TouchableOpacity>
             </View>
           ) : (
@@ -1195,7 +1305,7 @@ export default function MapScreen({ navigation, route }) {
               <ActivityIndicator size="large" color="#dc2626" />
               <Text style={styles.overlayTitulo}>Cargando mapa...</Text>
               <Text style={styles.overlaySubtitulo}>
-                {cargando ? 'Obteniendo ubicación del cuartel' : 'Inicializando mapa nativo'}
+                {cargando ? 'Obteniendo ubicación del cuartel' : 'Inicializando mapa'}
               </Text>
             </View>
           )}
@@ -1203,8 +1313,8 @@ export default function MapScreen({ navigation, route }) {
       )}
 
       {/* ── F1: Error no bloqueante ──────────────────────────────────────── */}
-      {error && mapaListo && (
-        <View style={[styles.bannerError, { top: insets.top + 14 }]}>
+      {error && mapaListo && !webMapError && (
+        <View style={[styles.bannerError, { top: insets.top + 54 }]}>
           <MaterialCommunityIcons name="alert-circle-outline" size={13} color="#fca5a5" />
           <Text style={styles.bannerErrorTexto} numberOfLines={1}>
             Fallback activo — {error}
