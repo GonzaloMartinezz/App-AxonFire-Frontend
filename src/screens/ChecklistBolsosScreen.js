@@ -18,6 +18,7 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { API_BASE_URL } from "../config/api";
 import { useAuth } from "../context/AuthContext";
+import { useSync } from "../context/SyncContext";
 import { useNotifications } from "../context/NotificationContext";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -54,6 +55,7 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
 
   const camionNombre = route?.params?.camionNombre || "Móvil";
   const { user, token: userToken, logout } = useAuth();
+  const { executeOfflineSafe } = useSync();
   const token = userToken ?? user?.token ?? "";
   const handleLogout = () => {
     Alert.alert(
@@ -367,16 +369,12 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
             : {}),
         }));
 
-      const res = await fetch(
-        `${API_BASE_URL}/checklist_bolsos/bolsos/guardar`,
-        {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ bolsoId: bolsoActivo.id, detalles }),
-        },
-      );
-
-      if (!res.ok) throw new Error(`Error ${res.status}`);
+      const syncRes = await executeOfflineSafe({
+        method: "POST",
+        path: "/checklist_bolsos/bolsos/guardar",
+        data: { bolsoId: bolsoActivo.id, detalles },
+        description: `Checklist bolso ${bolsoActivo.nombre_bolso}`,
+      });
 
       const faltantes = Object.values(estadoItems).filter(
         (v) => v === "FALTANTE",
@@ -394,10 +392,12 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
       });
 
       Alert.alert(
-        "✅ Checklist guardado",
-        faltantes > 0
-          ? `Se registraron ${faltantes} ítem(s) faltante(s). Coordinar reposición.`
-          : "Todo el bolso está completo y en condiciones.",
+        syncRes.queuedOffline ? "🕒 Guardado Offline" : "✅ Checklist guardado",
+        syncRes.queuedOffline
+          ? "Sin señal: el control del bolso quedó guardado en la cola SQLite para enviarse automáticamente."
+          : faltantes > 0
+            ? `Se registraron ${faltantes} ítem(s) faltante(s). Coordinar reposición.`
+            : "Todo el bolso está completo y en condiciones.",
         [
           {
             text: "OK",

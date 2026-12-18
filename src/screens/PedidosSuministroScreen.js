@@ -20,6 +20,7 @@ import TacticalCard from '../components/TacticalCard';
 import { API_BASE_URL } from '../config/api';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
 import { useNotifications } from '../context/NotificationContext';
 import { styles } from '../styles/PedidosSuministroScreenStyles';
 import { sendSupplyRequestAlert } from '../services/notifications';
@@ -44,7 +45,8 @@ function tiempoTranscurrido(fechaISO) {
 export default function PedidosSuministroScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
   const alertaIdParam = route?.params?.alerta_id || route?.params?.alertaId || null;
-  const { token, user, logout } = useAuth();
+  const { token, user, logout, getAuthHeaders } = useAuth();
+  const { executeOfflineSafe } = useSync();
   const handleLogout = () => {
     Alert.alert(
       "Cerrar Sesión",
@@ -167,8 +169,11 @@ export default function PedidosSuministroScreen({ navigation, route }) {
         fecha_hora: new Date().toISOString()
       };
 
-      await axios.post(`${API_BASE_URL}/registros_comunicacion/crear`, body, {
-        headers: { Authorization: `Bearer ${token}` }
+      await executeOfflineSafe({
+        method: 'POST',
+        path: '/registros_comunicacion/crear',
+        data: body,
+        description: `Pedido suministro: ${keyLabel}`,
       });
 
       setModalVisible(false);
@@ -213,8 +218,11 @@ export default function PedidosSuministroScreen({ navigation, route }) {
         fecha_hora: new Date().toISOString()
       };
 
-      await axios.post(`${API_BASE_URL}/registros_comunicacion/crear`, body, {
-        headers: { Authorization: `Bearer ${token}` }
+      await executeOfflineSafe({
+        method: 'POST',
+        path: '/registros_comunicacion/crear',
+        data: body,
+        description: `Pedido manual: ${pedidoManual.trim().slice(0, 24)}`,
       });
 
       setPedidoManual('');

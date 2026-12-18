@@ -17,6 +17,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { API_BASE_URL } from '../config/api';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
 import { styles } from '../styles/ResourcesScreenStyles';
 
 // ── Botones de refuerzo ───────────────────────────────────────────
@@ -29,7 +30,8 @@ const REINFORCEMENTS = [
 
 export default function ResourcesScreen({ navigation }) {
   const insets = useSafeAreaInsets();
-  const { token, user, logout } = useAuth();
+  const { token, user, logout, getAuthHeaders } = useAuth();
+  const { setOfflineCache, getOfflineCache } = useSync();
   const handleLogout = () => {
     Alert.alert(
       "Cerrar Sesión",
@@ -98,47 +100,76 @@ export default function ResourcesScreen({ navigation }) {
     };
   };
 
-  // 1. Cargar camiones activos
+  // 1. Cargar estado de aptitud real de la flota (Semáforo operativo: checklists, fluidos, herramientas, bolsos)
   async function cargarCamiones(esRefresh = false) {
     if (esRefresh) setRefrescando(true);
     else setCargando(true);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/camiones/activos`, { headers });
+      const reqHeaders = getAuthHeaders();
+      const res = await fetch(`${API_BASE_URL}/api/despacho/flota/estado`, { headers: reqHeaders });
       if (!res.ok) throw new Error(`Error ${res.status}`);
-      const data = await res.json();
-      setCamiones(Array.isArray(data) ? data : []);
+      const payload = await res.json();
+      const unidades = Array.isArray(payload?.unidades) ? payload.unidades : [];
+      const mapped = unidades.map((u) => ({
+        id: u.camion_id,
+        nombre_camion: u.nombre_camion,
+        especialidad: u.especialidad,
+        aptitud: u.aptitud,
+        bloqueadores: u.bloqueadores || [],
+        advertencias: u.advertencias || [],
+        razon_resumen: u.razon_resumen,
+        herramientas_clave: u.herramientas_clave || [],
+      }));
+      setCamiones(mapped);
+      await setOfflineCache('resources_flota', mapped).catch(() => {});
     } catch (err) {
-      console.error('Error cargando camiones:', err);
-      setError('No se pudieron cargar los móviles.');
+      const cached = await getOfflineCache('resources_flota', null);
+      if (Array.isArray(cached) && cached.length > 0) {
+        setCamiones(cached);
+        setError(null);
+      } else {
+        setError('No se pudieron cargar los móviles.');
+      }
     } finally {
       setCargando(false);
       setRefrescando(false);
     }
   }
 
-  // 2. Cargar registros logísticos / comunicaciones en vivo
+  // 2. Cargar registros logísticos / comunicaciones en vivo desde /alerta/rango
   async function cargarComunicaciones() {
     try {
-      const resAlertas = await fetch(`${API_BASE_URL}/alertas/activas`, { headers });
+      const reqHeaders = getAuthHeaders();
+      const desde = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const hasta = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      const resAlertas = await fetch(
+        `${API_BASE_URL}/alerta/rango?fecha_desde=${encodeURIComponent(desde)}&fecha_hasta=${encodeURIComponent(hasta)}`,
+        { headers: reqHeaders }
+      );
       if (resAlertas.ok) {
-        const activas = await resAlertas.json();
-        if (Array.isArray(activas) && activas.length > 0) {
+        const dataAl = await resAlertas.json();
+        const activas = (dataAl?.alertas || []).filter(
+          (a) => a.estadoAlerta?.nombre_estado !== 'FINALIZADO'
+        );
+        if (activas.length > 0) {
           const alertaId = activas[0].id;
-          const resLogs = await fetch(`${API_BASE_URL}/registros_comunicacion/alerta/${alertaId}`, { headers });
+          const resLogs = await fetch(`${API_BASE_URL}/registros_comunicacion/alerta/${alertaId}`, {
+            headers: reqHeaders,
+          });
           if (resLogs.ok) {
             const logs = await resLogs.json();
             if (Array.isArray(logs) && logs.length > 0) {
-              const mapped = logs.map(l => ({
+              const mapped = logs.map((l) => ({
                 id: l.id,
-                fecha: new Date(l.createdAt || l.fecha_registro || Date.now()),
-                mensaje: l.mensaje || l.observaciones || 'Registro de telemetría',
+                fecha: new Date(l.fecha_hora || l.createdAt || Date.now()),
+                mensaje: l.mensaje || l.observaciones || 'Registro de comunicación',
                 emisor: l.usuarioId?.bombero
                   ? `${l.usuarioId.bombero.nombre} ${l.usuarioId.bombero.apellido}`
                   : l.usuarioId?.nombre_usuario || 'Operador Central',
-                esDinamico: true
+                esDinamico: true,
               }));
-              setComunicaciones(mapped.slice(0, 3));
+              setComunicaciones(mapped.slice(0, 5));
               return;
             }
           }
@@ -147,28 +178,7 @@ export default function ResourcesScreen({ navigation }) {
     } catch (err) {
       console.log('Error cargando bitácora de logística:', err);
     }
-
-    // Bitácora simulada de alta fidelidad si no hay dinámicos
-    setComunicaciones([
-      {
-        id: 'mock_1',
-        fecha: new Date(Date.now() - 4 * 60 * 1000), // Hace 4m
-        mensaje: 'Móvil 12 solicita cisterna de apoyo para control en perímetro este.',
-        emisor: 'Oficial Principal Juarez',
-      },
-      {
-        id: 'mock_2',
-        fecha: new Date(Date.now() - 18 * 60 * 1000), // Hace 18m
-        mensaje: 'Abastecimiento de combustible y lubricantes completado en Móvil 15.',
-        emisor: 'Sgto. Mansilla (Suministros)',
-      },
-      {
-        id: 'mock_3',
-        fecha: new Date(Date.now() - 45 * 60 * 1000), // Hace 45m
-        mensaje: 'Inspección de equipos ERA del cuartel finalizada sin faltantes.',
-        emisor: 'Base Operativa Axon Fire',
-      }
-    ]);
+    setComunicaciones([]);
   }
 
   // 3. Cargar postura guardada
@@ -462,13 +472,44 @@ export default function ResourcesScreen({ navigation }) {
                   </View>
                   <View style={styles.camionHeaderInfo}>
                     <Text style={styles.camionNombre}>{camion.nombre_camion?.toUpperCase()}</Text>
-                    <Text style={styles.camionTipoLabel}>{telemetry.tipo}</Text>
+                    <Text style={styles.camionTipoLabel}>{camion.especialidad || telemetry.tipo}</Text>
                   </View>
-                  <View style={styles.camionStatusBadge}>
-                    <View style={styles.dotGreen} />
-                    <Text style={styles.camionEstado}>MÓVIL LISTO</Text>
+                  <View
+                    style={[
+                      styles.camionStatusBadge,
+                      camion.aptitud === 'FUERA_DE_SERVICIO'
+                        ? { backgroundColor: 'rgba(239,68,68,0.2)', borderColor: '#ef4444' }
+                        : camion.aptitud === 'CONDICIONAL'
+                          ? { backgroundColor: 'rgba(245,158,11,0.2)', borderColor: '#f59e0b' }
+                          : {},
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.dotGreen,
+                        camion.aptitud === 'FUERA_DE_SERVICIO'
+                          ? { backgroundColor: '#ef4444' }
+                          : camion.aptitud === 'CONDICIONAL'
+                            ? { backgroundColor: '#f59e0b' }
+                            : {},
+                      ]}
+                    />
+                    <Text style={styles.camionEstado}>{camion.aptitud || 'APTO'}</Text>
                   </View>
                 </View>
+
+                {/* Diagnóstico real de aptitud de flota */}
+                {!!camion.razon_resumen && (
+                  <View style={{ paddingHorizontal: 14, paddingBottom: 8 }}>
+                    <Text style={{ color: '#cbd5e1', fontSize: 12 }}>
+                      {camion.bloqueadores?.length > 0
+                        ? `🔴 Bloqueador: ${camion.bloqueadores.join(' · ')}`
+                        : camion.advertencias?.length > 0
+                          ? `🟡 Atención: ${camion.advertencias.join(' · ')}`
+                          : `🟢 ${camion.razon_resumen}`}
+                    </Text>
+                  </View>
+                )}
 
                 {/* Telemetría (Agua & Combustible) */}
                 <View style={styles.telemetrySection}>

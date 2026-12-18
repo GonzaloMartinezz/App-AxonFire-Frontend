@@ -17,7 +17,8 @@
             "./assets/siren.mp3"
           ]
         }
-      ]
+      ],
+      "expo-sqlite"
     ],
     "splash": {
       "image": "./assets/splash-icon.png",

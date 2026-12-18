@@ -19,6 +19,8 @@ import { MaterialCommunityIcons, MaterialIcons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
+import { subscribeSocketEvent } from '../services/socketClient';
 import { useFocusEffect } from '@react-navigation/native';
 import { API_BASE_URL } from '../config/api';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -230,9 +232,12 @@ async function loadMockResponses(alertaId, realBomberos = []) {
 
 export default function AdminAttendanceBoardScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
-  const { user, token, logout } = useAuth();
+  const { user, token, logout, getAuthHeaders, isAdminOrSuper } = useAuth();
+  const { executeOfflineSafe } = useSync();
   const isCurrentlyAdmin = navigation.getState()?.routeNames?.includes('Panel');
-  const accentColor = user?.rol === 'ADMIN' ? '#dc2626' : '#0284c7';
+  const accentColor = isAdminOrSuper ? '#dc2626' : '#0284c7';
+  const [despachosAlerta, setDespachosAlerta] = useState([]);
+  const [flotaLocal, setFlotaLocal] = useState([]);
 
   // Alerta ID recibido por parámetros (flexible snake_case y camelCase)
   const paramAlertaId = route?.params?.alerta_id ?? route?.params?.alertaId ?? null;
@@ -241,7 +246,7 @@ export default function AdminAttendanceBoardScreen({ navigation, route }) {
     if (navigation.canGoBack()) {
       navigation.goBack();
     } else {
-      if (user?.rol === 'ADMIN') {
+      if (user?.rol === 'ADMIN' || user?.rol === 'SUPERADMIN') {
         navigation.navigate('AdminApp', { screen: 'Panel' });
       } else {
         navigation.navigate('MainApp', { screen: 'Panel' });
@@ -293,10 +298,8 @@ export default function AdminAttendanceBoardScreen({ navigation, route }) {
 
   // ─── Construir headers con token ──────────────────────────────
   const authHeaders = useCallback(() => {
-    const h = { 'Content-Type': 'application/json' };
-    if (token) h['Authorization'] = `Bearer ${token}`;
-    return h;
-  }, [token]);
+    return getAuthHeaders();
+  }, [getAuthHeaders]);
 
   // Fetch de datos ───────────────────────────────────────────
   const fetchData = useCallback(async () => {
@@ -511,6 +514,14 @@ export default function AdminAttendanceBoardScreen({ navigation, route }) {
           };
         }
         setActiveAlerta(detailData);
+        try {
+          const [despRes, flotaRes] = await Promise.all([
+            axios.get(`${API_BASE_URL}/api/despacho/alerta/${activeAlertaId}`, { headers: authHeaders(), timeout: 10000 }),
+            axios.get(`${API_BASE_URL}/api/despacho/flota/estado`, { headers: authHeaders(), timeout: 10000 }),
+          ]);
+          setDespachosAlerta(despRes.data?.despachos || []);
+          setFlotaLocal(flotaRes.data?.unidades || []);
+        } catch (_e) {}
       } else {
         setActiveAlerta(null);
       }
@@ -530,6 +541,9 @@ export default function AdminAttendanceBoardScreen({ navigation, route }) {
           name: `${b.nombre || ''} ${b.apellido || ''}`.trim().toUpperCase() || 'BOMBERO SIN NOMBRE',
           rank: rangoNombre.toUpperCase(),
           unit: b.usuario?.nombre_usuario || b.usuarioId?.nombre_usuario || '—',
+          modalidad: respuesta?.modalidad_respuesta || null,
+          movilNombre: respuesta?.movilAsignado?.nombre_camion || null,
+          etaMin: respuesta?.eta_minutos ?? null,
           classification: classifyRank(rangoNombre),
           status: estadoRespuesta,
           eta: respuesta && respuesta.fecha_hora
@@ -555,6 +569,37 @@ export default function AdminAttendanceBoardScreen({ navigation, route }) {
       fetchData();
     }, [fetchData])
   );
+
+  useEffect(() => {
+    const u1 = subscribeSocketEvent('respuesta:actualizada', fetchData);
+    const u2 = subscribeSocketEvent('despacho:actualizado', fetchData);
+    const u3 = subscribeSocketEvent('mayday:critico', fetchData);
+    return () => {
+      u1();
+      u2();
+      u3();
+    };
+  }, [fetchData]);
+
+  const asignarABordoComando = async (person, camionId) => {
+    if (!currentAlertaId || !person?.usuario_id) return;
+    try {
+      await executeOfflineSafe({
+        method: 'POST',
+        path: '/api/despacho/abordar',
+        data: {
+          alerta_id: currentAlertaId,
+          camion_id: camionId,
+          usuario_id: person.usuario_id,
+          es_chofer: false,
+        },
+        description: `Embarcar ${person.name} en unidad`,
+      });
+      fetchData();
+    } catch (e) {
+      Alert.alert('Error', e?.response?.data?.error || e.message);
+    }
+  };
 
   // ── Timer Effect ─────────────────────────────────────────────
   useEffect(() => {
@@ -609,6 +654,11 @@ export default function AdminAttendanceBoardScreen({ navigation, route }) {
                   timeout: 15000
                 });
               } catch (e) {
+                if (e?.response?.status === 409) {
+                  Alert.alert('Seguridad Humana Bloqueada', e.response?.data?.error || 'Hay efectivos adentro de Zona Caliente o MAYDAY activo.');
+                  setLoading(false);
+                  return;
+                }
                 console.log('Error calling finalize endpoint, using local override:', e);
               }
 
@@ -754,11 +804,48 @@ export default function AdminAttendanceBoardScreen({ navigation, route }) {
               ) : null}
             </View>
 
-            {user?.rol === 'ADMIN' && currentAlertaId && activeAlerta?.estadoAlerta?.nombre_estado !== 'FINALIZADO' && (
+            {isAdminOrSuper && currentAlertaId && activeAlerta?.estadoAlerta?.nombre_estado !== 'FINALIZADO' && (
               <TouchableOpacity style={styles.finalizeBtn} onPress={finalizarEmergencia}>
                 <MaterialCommunityIcons name="flag-checkered" size={20} color="#fff" />
                 <Text style={styles.finalizeBtnText}>FINALIZAR EMERGENCIA</Text>
               </TouchableOpacity>
+            )}
+
+            {/* Botones Tácticos Rápidos: Control de Escena (ERA/MAYDAY) y Apoyo Inter-Cuartel */}
+            {currentAlertaId && (
+              <View style={{ flexDirection: 'row', gap: 10, marginBottom: 14 }}>
+                <TouchableOpacity
+                  style={{ flex: 1, backgroundColor: '#b91c1c', paddingVertical: 11, borderRadius: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+                  onPress={() => navigation.navigate('EscenaTactica', { alertaId: currentAlertaId })}
+                >
+                  <MaterialCommunityIcons name="fire-alert" size={16} color="#fff" />
+                  <Text style={{ color: '#fff', fontSize: 11, fontWeight: '900' }}>ZONA CALIENTE / MAYDAY</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={{ flex: 1, backgroundColor: '#0284c7', paddingVertical: 11, borderRadius: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+                  onPress={() => navigation.navigate('CuartelesRed', { alertaId: currentAlertaId })}
+                >
+                  <MaterialCommunityIcons name="handshake" size={16} color="#fff" />
+                  <Text style={{ color: '#fff', fontSize: 11, fontWeight: '900' }}>APOYO INTER-CUARTEL</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {/* Unidades desplegadas y tripulación a bordo */}
+            {despachosAlerta.length > 0 && (
+              <View style={{ backgroundColor: '#1a1d26', borderWidth: 1, borderColor: '#2c313d', borderRadius: 12, padding: 12, marginBottom: 14, gap: 6 }}>
+                <Text style={{ color: '#f8fafc', fontSize: 12, fontWeight: '900' }}>🚒 UNIDADES DESPACHADAS ({despachosAlerta.length})</Text>
+                {despachosAlerta.map((d) => (
+                  <View key={d.id} style={{ backgroundColor: '#13161c', borderRadius: 8, padding: 8 }}>
+                    <Text style={{ color: '#38bdf8', fontSize: 12, fontWeight: '800' }}>
+                      {d.camion?.nombre_camion} [{d.aptitud_salida}]
+                    </Text>
+                    <Text style={{ color: '#94a3b8', fontSize: 11, marginTop: 2 }}>
+                      Dotación a bordo: {d.tripulacion?.length ? d.tripulacion.map((t) => `${t.usuario?.bombero?.nombre || t.usuario?.nombre_usuario}`).join(', ') : 'Sin tripulantes registrados aún'}
+                    </Text>
+                  </View>
+                ))}
+              </View>
             )}
 
             {/* Error Banner */}
@@ -894,7 +981,39 @@ export default function AdminAttendanceBoardScreen({ navigation, route }) {
                       <Text style={[styles.personName, person.status === 'RECHAZADO' && { opacity: 0.5 }]}>
                         {person.name}
                       </Text>
-                      {renderStatusBadge(person.status)}
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                        {renderStatusBadge(person.status)}
+                        {person.status === 'ACEPTADO' && person.modalidad && (
+                          <View style={{ backgroundColor: person.modalidad === 'DIRECTO' ? '#075985' : '#1e293b', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                            <Text style={{ color: '#bae6fd', fontSize: 9, fontWeight: '800' }}>
+                              {person.modalidad === 'DIRECTO' ? 'DIRECTO A ESCENA' : 'AL CUARTEL'}
+                              {person.etaMin ? ` (~${person.etaMin}m)` : ''}
+                            </Text>
+                          </View>
+                        )}
+                        {!!person.movilNombre && (
+                          <View style={{ backgroundColor: '#14532d', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                            <Text style={{ color: '#bbf7d0', fontSize: 9, fontWeight: '800' }}>
+                              🚒 {person.movilNombre}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                      {isAdminOrSuper && flotaLocal.length > 0 && person.status !== 'RECHAZADO' && (
+                        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 6 }}>
+                          {flotaLocal.slice(0, 3).map((fl) => (
+                            <TouchableOpacity
+                              key={fl.camion_id}
+                              style={{ backgroundColor: '#232834', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, marginRight: 6, borderWidth: 1, borderColor: '#334155' }}
+                              onPress={() => asignarABordoComando(person, fl.camion_id)}
+                            >
+                              <Text style={{ color: '#cbd5e1', fontSize: 10, fontWeight: '700' }}>
+                                + Subir a {fl.nombre_camion}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                        </ScrollView>
+                      )}
                     </View>
                     <View style={styles.etaBox}>
                       <Text style={styles.etaLabel}>HORA</Text>

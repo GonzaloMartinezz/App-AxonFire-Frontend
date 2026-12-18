@@ -32,6 +32,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons, MaterialIcons } from '@expo/vector-icons';
 import { Colors, Spacing, Radius } from '../theme';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
+import { subscribeSocketEvent } from '../services/socketClient';
+import { computeOfflineSpatialAnalysis } from '../utils/geoHelper';
 import { API_BASE_URL } from '../config/api';
 import { styles } from '../styles/MapScreenStyles';
 
@@ -112,7 +115,8 @@ const tacticalMapStyle = [
 // ─── Componente ───────────────────────────────────────────────────────────────
 export default function MapScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
-  const { user, token, logout } = useAuth();
+  const { user, token, logout, getAuthHeaders, activeCuartelId } = useAuth();
+  const { setOfflineCache, getOfflineCache, isOnline } = useSync();
 
   const mapRef = useRef(null);
   const iframeRef = useRef(null);
@@ -144,6 +148,10 @@ export default function MapScreen({ navigation, route }) {
   const [routeCoords, setRouteCoords] = useState([]);
   const [responders, setResponders] = useState([]);
   const [modalBomberosVisible, setModalBomberosVisible] = useState(false);
+  const [liveTelemetry, setLiveTelemetry] = useState([]);
+  const [spatialAnalysis, setSpatialAnalysis] = useState(null);
+  const [spatialModalVisible, setSpatialModalVisible] = useState(false);
+  const [cuartelesCache, setCuartelesCache] = useState([]);
 
   // F3: POIs y capas
   const [pois, setPois] = useState([]);
@@ -162,10 +170,7 @@ export default function MapScreen({ navigation, route }) {
 
   const [routeOrigin, setRouteOrigin] = useState('STATION'); // 'STATION' or 'USER'
 
-  const headers = useMemo(() => ({
-    'Content-Type': 'application/json',
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  }), [token]);
+  const headers = useMemo(() => getAuthHeaders(), [getAuthHeaders]);
 
   // ─── Handlers de autenticación ──────────────────────────────────────────────
   const handleLogout = () => {
@@ -361,14 +366,16 @@ export default function MapScreen({ navigation, route }) {
         throw new Error('Coordenadas inválidas en la respuesta del servidor.');
       }
       setCoords({ latitud: data.latitud, longitud: data.longitud });
+      await setOfflineCache('map_config', { latitud: data.latitud, longitud: data.longitud }).catch(() => {});
     } catch (err) {
       console.warn('Error al cargar config de mapa:', err.message);
-      setCoords(prev => prev || { latitud: FALLBACK_LAT, longitud: FALLBACK_LNG });
-      setError(err.message);
+      const cachedCfg = await getOfflineCache('map_config', null);
+      setCoords((prev) => cachedCfg || prev || { latitud: FALLBACK_LAT, longitud: FALLBACK_LNG });
+      if (!cachedCfg) setError(err.message);
     } finally {
       setCargando(false);
     }
-  }, [headers]);
+  }, [headers, setOfflineCache, getOfflineCache]);
 
   // ─── F1: Contador de alertas activas ────────────────────────────────────────
   async function cargarAlertasActivas() {
@@ -505,12 +512,91 @@ export default function MapScreen({ navigation, route }) {
           : Array.isArray(data?.data)
             ? data.data
             : [];
-      setPois(rawPois.map(normalizePoi).filter(Boolean));
+      const normalized = rawPois.map(normalizePoi).filter(Boolean);
+      setPois(normalized);
+      await setOfflineCache('pois_offline_cache', normalized).catch(() => {});
     } catch (err) {
       console.warn('[MapScreen/F3] POIs:', err.message);
-      setPois([]);
+      const cachedPois = await getOfflineCache('pois_offline_cache', []);
+      setPois(Array.isArray(cachedPois) ? cachedPois : []);
     }
-  }, [token]);
+  }, [headers, setOfflineCache, getOfflineCache]);
+
+  // Cargar análisis espacial táctico (online o radar offline con SQLite + Haversine)
+  useEffect(() => {
+    const targetLat = incidente?.latitud ?? userCoords?.lat ?? coords?.latitud;
+    const targetLng = incidente?.longitud ?? userCoords?.lng ?? coords?.longitud;
+    if (targetLat == null || targetLng == null) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/api/maps/analisis-escena?${
+            incidente?.id
+              ? `alertaId=${encodeURIComponent(incidente.id)}`
+              : `latitud=${targetLat}&longitud=${targetLng}`
+          }`,
+          { headers }
+        );
+        if (res.ok && !cancelled) {
+          const data = await res.json();
+          setSpatialAnalysis(data);
+          return;
+        }
+      } catch (_e) {}
+
+      if (!cancelled) {
+        const cachedCuarteles = await getOfflineCache('cuarteles_red', cuartelesCache);
+        const offline = computeOfflineSpatialAnalysis(targetLat, targetLng, pois, cachedCuarteles || []);
+        if (offline) setSpatialAnalysis(offline);
+      }
+    })();
+
+    return () => { cancelled = true; };
+  }, [incidente?.id, incidente?.latitud, incidente?.longitud, userCoords?.lat, userCoords?.lng, coords?.latitud, pois, headers]);
+
+  // Suscripción Socket.IO para telemetría viva GPS, POIs y nuevas alertas
+  useEffect(() => {
+    fetch(`${API_BASE_URL}/api/maps/telemetria-viva`, { headers })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((pts) => Array.isArray(pts) && setLiveTelemetry(pts))
+      .catch(() => {});
+
+    fetch(`${API_BASE_URL}/api/cuarteles`, { headers })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((cs) => {
+        if (Array.isArray(cs)) {
+          setCuartelesCache(cs);
+          setOfflineCache('cuarteles_red', cs).catch(() => {});
+        }
+      })
+      .catch(() => {});
+
+    const uSnap = subscribeSocketEvent('gps:snapshot', (pts) => {
+      if (Array.isArray(pts)) setLiveTelemetry(pts);
+    });
+    const uPt = subscribeSocketEvent('gps:actualizacion', (pt) => {
+      if (!pt) return;
+      setLiveTelemetry((prev) => {
+        const keyFn = (x) => (x.movil_id ? `m:${x.movil_id}` : `u:${x.usuario_id}`);
+        const k = keyFn(pt);
+        const next = prev.filter((x) => keyFn(x) !== k);
+        next.push(pt);
+        return next;
+      });
+    });
+    const uPoi = subscribeSocketEvent('poi:actualizado', () => cargarPOIs());
+    const uAlert = subscribeSocketEvent('alerta:nueva', () => cargarAlertasActivas());
+    const uAlertUpd = subscribeSocketEvent('alerta:actualizada', () => cargarAlertasActivas());
+    return () => {
+      uSnap();
+      uPt();
+      uPoi();
+      uAlert();
+      uAlertUpd();
+    };
+  }, [headers, cargarPOIs, setOfflineCache]);
 
   // ─── Effects ────────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -525,6 +611,13 @@ export default function MapScreen({ navigation, route }) {
         incident: incidente,
         routeCoords,
         userCoords,
+        liveTelemetry,
+        hazmatRings: (spatialAnalysis?.riesgos_hazmat || []).map((h) => ({
+          lat: h.latitud,
+          lng: h.longitud,
+          nombre: h.nombre,
+          radius: 150,
+        })),
       }
     : null;
 
@@ -566,17 +659,17 @@ export default function MapScreen({ navigation, route }) {
 
     const timeout = setTimeout(sendStateUpdate, 150);
     return () => clearTimeout(timeout);
-  }, [coords, poisVisibles, incidente, routeCoords, userCoords, mapaListo]);
+  }, [coords, poisVisibles, incidente, routeCoords, userCoords, liveTelemetry, spatialAnalysis, mapaListo]);
 
   useFocusEffect(
     React.useCallback(() => {
       cargarPOIs();
       cargarAlertasActivas();
-      const intervalId = setInterval(() => {
+    const interval = setInterval(() => {
         cargarAlertasActivas();
-      }, 5000);
-      return () => clearInterval(intervalId);
-    }, [token, cargarPOIs])
+      }, 10000);
+      return () => clearInterval(interval);
+    }, [token, activeCuartelId, cargarPOIs])
   );
 
   // Cargar incidente si cambian los parámetros de ruta
@@ -727,6 +820,8 @@ export default function MapScreen({ navigation, route }) {
                   var incidentMarker = null;
                   var routePolyline = null;
                   var poiMarkersGroup = null;
+                  var telemetryGroup = null;
+                  var hazmatGroup = null;
                   var pendingData = null;
                   var hasFittedInitialBounds = false;
                   var lastIncidentKey = null;
@@ -792,6 +887,8 @@ export default function MapScreen({ navigation, route }) {
                     }).addTo(map);
 
                     poiMarkersGroup = L.layerGroup().addTo(map);
+                    telemetryGroup = L.layerGroup().addTo(map);
+                    hazmatGroup = L.layerGroup().addTo(map);
 
                     setTimeout(function() {
                       map.invalidateSize();
@@ -892,6 +989,49 @@ export default function MapScreen({ navigation, route }) {
                     }
 
                     // 4. Route & smart viewport framing (only re-fit on new route/incident or first load)
+                    // 3b. Live Socket.IO Telemetry Markers (Unidades / Efectivos)
+                    if (telemetryGroup) {
+                      telemetryGroup.clearLayers();
+                      if (data.liveTelemetry && Array.isArray(data.liveTelemetry)) {
+                        data.liveTelemetry.forEach(function(pt) {
+                          var tlat = parseFloat(pt.latitud);
+                          var tlng = parseFloat(pt.longitud);
+                          if (!isNaN(tlat) && !isNaN(tlng)) {
+                            L.marker([tlat, tlng], {
+                              zIndexOffset: 850,
+                              icon: L.divIcon({
+                                className: 'poi-marker-wrap',
+                                html: '<div class="poi-marker-badge" style="background:#0284c7;">🚒</div>',
+                                iconSize: [26, 26],
+                                iconAnchor: [13, 13]
+                              })
+                            }).addTo(telemetryGroup).bindPopup('<b>🚒 ' + escapeHtml(pt.nombre || 'Unidad en Vivo') + '</b><br>Velocidad: ' + escapeHtml(pt.velocidad_kmh || 0) + ' km/h');
+                          }
+                        });
+                      }
+                    }
+
+                    // 3c. Anillos de exclusión HAZMAT (150m y 300m)
+                    if (hazmatGroup) {
+                      hazmatGroup.clearLayers();
+                      if (data.hazmatRings && Array.isArray(data.hazmatRings)) {
+                        data.hazmatRings.forEach(function(hz) {
+                          var hlat = parseFloat(hz.lat);
+                          var hlng = parseFloat(hz.lng);
+                          if (!isNaN(hlat) && !isNaN(hlng)) {
+                            L.circle([hlat, hlng], {
+                              radius: hz.radius || 150,
+                              color: '#ef4444',
+                              fillColor: '#ef4444',
+                              fillOpacity: 0.16,
+                              weight: 2,
+                              dashArray: '6, 4'
+                            }).addTo(hazmatGroup).bindPopup('<b>⚠️ ZONA EXCLUSIÓN HAZMAT (150m)</b><br>' + escapeHtml(hz.nombre || 'Riesgo Químico'));
+                          }
+                        });
+                      }
+                    }
+
                     if (routePolyline) {
                       map.removeLayer(routePolyline);
                       routePolyline = null;
@@ -1087,6 +1227,27 @@ export default function MapScreen({ navigation, route }) {
                 lineCap="round"
               />
             )}
+
+            {/* Telemetría en vivo por WebSocket (móviles y efectivos) */}
+            {liveTelemetry.map((pt, idx) => (
+              <Marker
+                key={`live-${pt.movil_id || pt.usuario_id || idx}`}
+                coordinate={{ latitude: Number(pt.latitud), longitude: Number(pt.longitud) }}
+                anchor={{ x: 0.5, y: 0.5 }}
+              >
+                <View style={[styles.poiMarker, { backgroundColor: '#0284c7' }]}>
+                  <MaterialCommunityIcons name="fire-truck" size={14} color="#fff" />
+                </View>
+                <Callout>
+                  <View style={styles.calloutBox}>
+                    <Text style={styles.calloutTitle}>{pt.nombre || 'Móvil en Vivo'}</Text>
+                    <Text style={styles.calloutDesc}>
+                      {pt.velocidad_kmh != null ? `${pt.velocidad_kmh} km/h` : 'GPS Activo'}
+                    </Text>
+                  </View>
+                </Callout>
+              </Marker>
+            ))}
           </MapView>
         )
       )}
@@ -1117,6 +1278,31 @@ export default function MapScreen({ navigation, route }) {
             <Animated.View style={[styles.puntoPulso, { opacity: bannerPulseAnim }]} />
             <Text style={styles.bannerTexto}>
               {alertasActivas} {alertasActivas === 1 ? 'alerta activa' : 'alertas activas'}
+            </Text>
+          </TouchableOpacity>
+        )}
+
+        {/* Inteligencia Geoespacial / Radar Offline (Hidrantes, Paños 25m y HAZMAT) */}
+        {spatialAnalysis && (
+          <TouchableOpacity
+            onPress={() => setSpatialModalVisible(true)}
+            activeOpacity={0.85}
+            style={{
+              backgroundColor: spatialAnalysis.riesgos_hazmat?.length > 0 ? 'rgba(185, 28, 28, 0.92)' : 'rgba(15, 23, 42, 0.92)',
+              borderWidth: 1,
+              borderColor: spatialAnalysis.riesgos_hazmat?.length > 0 ? '#f87171' : '#0284c7',
+              borderRadius: 10,
+              paddingHorizontal: 10,
+              paddingVertical: 7,
+              marginBottom: 8,
+            }}
+          >
+            <Text style={{ color: '#fff', fontSize: 11, fontWeight: '900' }} numberOfLines={1}>
+              {!isOnline || spatialAnalysis.offline_computed ? '📡 RADAR OFFLINE: ' : '🛰️ INTELIGENCIA TÁCTICA: '}
+              {spatialAnalysis.hidrantes_cercanos?.[0]
+                ? `Hidrante ${spatialAnalysis.hidrantes_cercanos[0].distancia_metros}m (${spatialAnalysis.hidrantes_cercanos[0].panos_25m} paños 25m)`
+                : 'Tocar para ver análisis de zona'}
+              {spatialAnalysis.riesgos_hazmat?.length > 0 ? ` · ⚠️ ${spatialAnalysis.riesgos_hazmat.length} HAZMAT` : ''}
             </Text>
           </TouchableOpacity>
         )}
@@ -1391,6 +1577,75 @@ export default function MapScreen({ navigation, route }) {
             </ScrollView>
             <TouchableOpacity style={styles.returnButton} onPress={() => setModalBomberosVisible(false)}>
               <Text style={styles.returnButtonText}>VOLVER AL MAPA</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ── Modal: Análisis Geoespacial Táctico & Radar Offline ────────────── */}
+      <Modal
+        visible={spatialModalVisible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setSpatialModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                {spatialAnalysis?.offline_computed ? 'Radar Táctico Offline' : 'Inteligencia Geoespacial'}
+              </Text>
+              <TouchableOpacity onPress={() => setSpatialModalVisible(false)}>
+                <MaterialCommunityIcons name="close" size={24} color="#94a3b8" />
+              </TouchableOpacity>
+            </View>
+            <ScrollView style={styles.modalScroll} showsVerticalScrollIndicator={false}>
+              {(spatialAnalysis?.advertencias_tacticas || []).map((adv, idx) => (
+                <View key={idx} style={{ backgroundColor: '#13161c', padding: 10, borderRadius: 8, marginBottom: 8, borderLeftWidth: 3, borderLeftColor: '#f59e0b' }}>
+                  <Text style={{ color: '#f8fafc', fontSize: 12 }}>{adv}</Text>
+                </View>
+              ))}
+
+              <Text style={styles.sectionSubtitle}>HIDRANTES CERCANOS (TENDIDO 25m)</Text>
+              {(spatialAnalysis?.hidrantes_cercanos || []).length === 0 ? (
+                <Text style={styles.modalEmpty}>No hay hidrantes cargados cerca de este punto.</Text>
+              ) : (
+                spatialAnalysis.hidrantes_cercanos.map((h, i) => (
+                  <View key={h.id || i} style={styles.responderItem}>
+                    <View style={[styles.responderAvatar, { backgroundColor: '#1565c0' }]}>
+                      <MaterialCommunityIcons name="water" size={18} color="#fff" />
+                    </View>
+                    <View style={styles.responderInfo}>
+                      <Text style={styles.responderName}>{h.nombre}</Text>
+                      <Text style={styles.responderRole}>
+                        {h.distancia_metros}m ({h.rumbo_cardinal}) · ~{h.panos_25m} paños de 25m
+                      </Text>
+                    </View>
+                  </View>
+                ))
+              )}
+
+              {(spatialAnalysis?.cuarteles_cercanos || []).length > 0 && (
+                <>
+                  <Text style={[styles.sectionSubtitle, { marginTop: 12 }]}>ESTACIONES EN RED (DISTANCIA / ETA)</Text>
+                  {spatialAnalysis.cuarteles_cercanos.map((c) => (
+                    <View key={c.id} style={styles.responderItem}>
+                      <View style={[styles.responderAvatar, { backgroundColor: '#37474f' }]}>
+                        <MaterialCommunityIcons name="shield" size={16} color="#fff" />
+                      </View>
+                      <View style={styles.responderInfo}>
+                        <Text style={styles.responderName}>{c.codigo} · {c.nombre}</Text>
+                        <Text style={styles.responderRole}>
+                          {c.distancia_km} km · ETA {c.eta_min} min · {c.estado_operativo}
+                        </Text>
+                      </View>
+                    </View>
+                  ))}
+                </>
+              )}
+            </ScrollView>
+            <TouchableOpacity style={styles.returnButton} onPress={() => setSpatialModalVisible(false)}>
+              <Text style={styles.returnButtonText}>CERRAR ANÁLISIS</Text>
             </TouchableOpacity>
           </View>
         </View>

@@ -695,10 +695,16 @@ export default function AlertDetailScreen({ route, navigation }) {
               };
 
               try {
-                await fetch(`${API_BASE_URL}/alerta/${alertaId}/finalizar`, {
+                const finRes = await fetch(`${API_BASE_URL}/alerta/${alertaId}/finalizar`, {
                   method: 'PATCH',
                   headers,
                 });
+                if (finRes.status === 409) {
+                  const errBody = await finRes.json().catch(() => ({}));
+                  Alert.alert('Bloqueo de Seguridad Humana', errBody?.error || 'Quedan bomberos adentro de Zona Caliente o MAYDAY activo.');
+                  setLoading(false);
+                  return;
+                }
               } catch (e) {
                 console.log('Error calling finalize endpoint, using local override:', e);
               }
@@ -850,7 +856,7 @@ export default function AlertDetailScreen({ route, navigation }) {
         </View>
 
         {/* Botón Finalizar Emergencia (solo para Administrador si no está finalizada) */}
-        {rol === 'ADMIN' && alerta?.estadoAlerta?.nombre_estado !== 'FINALIZADO' && (
+        {(rol === 'ADMIN' || rol === 'SUPERADMIN') && alerta?.estadoAlerta?.nombre_estado !== 'FINALIZADO' && (
           <TouchableOpacity
             className="no-print"
             style={styles.finalizeBtn}
@@ -860,6 +866,26 @@ export default function AlertDetailScreen({ route, navigation }) {
             <MaterialCommunityIcons name="flag-checkered" size={20} color="#fff" />
             <Text style={styles.finalizeBtnText}>FINALIZAR EMERGENCIA</Text>
           </TouchableOpacity>
+        )}
+
+        {/* Accesos tácticos rápidos de escena y apoyo multi-cuartel */}
+        {alertaId && (
+          <View className="no-print" style={{ flexDirection: 'row', gap: 10, marginBottom: 14 }}>
+            <TouchableOpacity
+              style={{ flex: 1, backgroundColor: '#b91c1c', paddingVertical: 11, borderRadius: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+              onPress={() => navigation.navigate('EscenaTactica', { alertaId })}
+            >
+              <MaterialCommunityIcons name="fire-alert" size={16} color="#fff" />
+              <Text style={{ color: '#fff', fontSize: 11, fontWeight: '900' }}>ESCENA / ERA / MAYDAY</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={{ flex: 1, backgroundColor: '#0284c7', paddingVertical: 11, borderRadius: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+              onPress={() => navigation.navigate('CuartelesRed', { alertaId })}
+            >
+              <MaterialCommunityIcons name="handshake" size={16} color="#fff" />
+              <Text style={{ color: '#fff', fontSize: 11, fontWeight: '900' }}>APOYO INTER-CUARTEL</Text>
+            </TouchableOpacity>
+          </View>
         )}
 
         {/* Logistics Section */}

@@ -20,6 +20,9 @@ import { Colors, Spacing, Radius } from "../theme";
 import TacticalCard from "../components/TacticalCard";
 import StatusBadge from "../components/StatusBadge";
 import { useAuth } from "../context/AuthContext";
+import { useSync } from "../context/SyncContext";
+import TacticalHeaderBar from "../components/TacticalHeaderBar";
+import { subscribeSocketEvent } from "../services/socketClient";
 import { API_BASE_URL } from "../config/api";
 import axios from "axios";
 import { useNotifications } from "../context/NotificationContext";
@@ -102,11 +105,13 @@ function formatAlertTitle(tipo = "") {
 export default function PanelControlScreen({ navigation }) {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const { user, token, logout } = useAuth();
+  const { user, token, logout, getAuthHeaders, activeCuartelId } = useAuth();
+  const { setOfflineCache, getOfflineCache } = useSync();
   const tabRouteNames = navigation.getState?.()?.routeNames || [];
   const isInBomberoView =
     tabRouteNames.includes("Emergencia") || tabRouteNames.includes("Perfil");
-  const isAdminMode = user?.rol === "ADMIN" && !isInBomberoView;
+  const isAdminMode =
+    (user?.rol === "ADMIN" || user?.rol === "SUPERADMIN") && !isInBomberoView;
 
   const [viewSwitchModalVisible, setViewSwitchModalVisible] = useState(false);
   const [logoutModalVisible, setLogoutModalVisible] = useState(false);
@@ -151,13 +156,25 @@ export default function PanelControlScreen({ navigation }) {
   const [refrescando, setRefrescando] = useState(false);
   const [error, setError] = useState(null);
 
-  // Short polling para alertas del panel
+  // Real-time WebSocket refresh + fallback polling
   useEffect(() => {
+    const unsub1 = subscribeSocketEvent('alerta:nueva', () => cargarDatos(true));
+    const unsub2 = subscribeSocketEvent('alerta:actualizada', () => cargarDatos(true));
+    const unsub3 = subscribeSocketEvent('apoyo:actualizado', () => cargarDatos(true));
     const interval = setInterval(() => {
       cargarDatos(true);
-    }, 10000); // Polling corto cada 10 segundos
-    return () => clearInterval(interval);
-  }, [token]);
+    }, 15000);
+    return () => {
+      unsub1();
+      unsub2();
+      unsub3();
+      clearInterval(interval);
+    };
+  }, [token, activeCuartelId]);
+
+  useEffect(() => {
+    cargarDatos(true);
+  }, [activeCuartelId]);
 
   async function cargarDatos(esRefresh = false) {
     if (esRefresh) setRefrescando(true);
@@ -172,10 +189,7 @@ export default function PanelControlScreen({ navigation }) {
 
       const res = await axios.get(`${API_BASE_URL}/alerta/rango`, {
         params: { fecha_desde: desde, fecha_hasta: hasta },
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
+        headers: getAuthHeaders(),
         timeout: 45000,
       });
 
@@ -185,6 +199,7 @@ export default function PanelControlScreen({ navigation }) {
         : Array.isArray(data)
           ? data
           : [];
+      await setOfflineCache("panel_alertas", lista).catch(() => {});
 
       // Resolve local finalized overrides
       const resolvedLista = await Promise.all(
@@ -212,10 +227,16 @@ export default function PanelControlScreen({ navigation }) {
         logout();
         return;
       }
-      setAlertas([]);
-      setError(
-        "Servidor no disponible. Desliza hacia abajo para reintentar.",
-      );
+      const cached = await getOfflineCache("panel_alertas", null);
+      if (Array.isArray(cached) && cached.length > 0) {
+        setAlertas(cached);
+        setError(null);
+      } else {
+        setAlertas([]);
+        setError(
+          "Servidor no disponible. Desliza hacia abajo para reintentar.",
+        );
+      }
     } finally {
       setCargando(false);
       setRefrescando(false);
@@ -437,7 +458,7 @@ export default function PanelControlScreen({ navigation }) {
           <Text style={styles.topBarTitle}>AXON FIRE</Text>
         </View>
         <View style={styles.topBarRight}>
-          {user?.rol === "ADMIN" && (
+          {(user?.rol === "ADMIN" || user?.rol === "SUPERADMIN") && (
             <TouchableOpacity
               style={styles.iconBtn}
               onPress={() => setViewSwitchModalVisible(true)}
@@ -484,6 +505,8 @@ export default function PanelControlScreen({ navigation }) {
           </TouchableOpacity>
         </View>
       </View>
+
+      <TacticalHeaderBar onPressCuarteles={() => navigation.navigate("CuartelesRed")} />
 
       <ScrollView
         style={{ flex: 1 }}
@@ -585,42 +608,72 @@ export default function PanelControlScreen({ navigation }) {
                     </View>
                   </TouchableOpacity>
 
-                  {/* Acceso rápido a Pedir Suministro durante la emergencia */}
-                  <TouchableOpacity
-                    activeOpacity={0.85}
-                    onPress={() =>
-                      navigation.navigate("PedidosSuministro", {
-                        alerta_id: alertaActiva.id,
-                      })
-                    }
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      backgroundColor: "#ea580c",
-                      borderRadius: 10,
-                      paddingVertical: 10,
-                      paddingHorizontal: 14,
-                      marginTop: 8,
-                      gap: 8,
-                    }}
-                  >
-                    <MaterialCommunityIcons
-                      name="cart-plus"
-                      size={18}
-                      color="#fff"
-                    />
-                    <Text
+                  {/* Acceso rápido a Control de Escena (Zona Caliente / ERA / MAYDAY) + Suministros */}
+                  <View style={{ flexDirection: "row", gap: 8, marginTop: 8 }}>
+                    <TouchableOpacity
+                      activeOpacity={0.85}
+                      onPress={() =>
+                        navigation.navigate("EscenaTactica", {
+                          alertaId: alertaActiva.id,
+                        })
+                      }
                       style={{
-                        color: "#fff",
-                        fontSize: 12,
-                        fontWeight: "900",
-                        letterSpacing: 0.5,
+                        flex: 1,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        backgroundColor: "#b91c1c",
+                        borderRadius: 10,
+                        paddingVertical: 10,
+                        paddingHorizontal: 10,
+                        gap: 6,
                       }}
                     >
-                      SOLICITAR SUMINISTRO PARA LA EMERGENCIA
-                    </Text>
-                  </TouchableOpacity>
+                      <MaterialCommunityIcons name="fire-alert" size={16} color="#fff" />
+                      <Text
+                        style={{
+                          color: "#fff",
+                          fontSize: 11,
+                          fontWeight: "900",
+                          letterSpacing: 0.4,
+                        }}
+                      >
+                        ESCENA / ERA / MAYDAY
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      activeOpacity={0.85}
+                      onPress={() =>
+                        navigation.navigate("PedidosSuministro", {
+                          alerta_id: alertaActiva.id,
+                        })
+                      }
+                      style={{
+                        flex: 1,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        backgroundColor: "#ea580c",
+                        borderRadius: 10,
+                        paddingVertical: 10,
+                        paddingHorizontal: 10,
+                        gap: 6,
+                      }}
+                    >
+                      <MaterialCommunityIcons name="cart-plus" size={16} color="#fff" />
+                      <Text
+                        style={{
+                          color: "#fff",
+                          fontSize: 11,
+                          fontWeight: "900",
+                          letterSpacing: 0.4,
+                        }}
+                      >
+                        PEDIR SUMINISTRO
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
                 </View>
               );
             })()}
@@ -725,6 +778,34 @@ export default function PanelControlScreen({ navigation }) {
                     </View>
                     <Text style={styles.gridItemTitle}>Gestión de POIs</Text>
                     <Text style={styles.gridItemSub}>Puntos de interés</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    activeOpacity={0.8}
+                    onPress={() => navigation.navigate("CuartelesRed")}
+                    style={[styles.gridItem, actionCardStyle]}
+                  >
+                    <View style={styles.gridItemHeader}>
+                      <View
+                        style={[
+                          styles.gridIconBg,
+                          { backgroundColor: "rgba(56, 189, 248, 0.14)" },
+                        ]}
+                      >
+                        <MaterialCommunityIcons
+                          name="office-building-marker"
+                          size={18}
+                          color="#38bdf8"
+                        />
+                      </View>
+                      <MaterialCommunityIcons
+                        name="chevron-right"
+                        size={16}
+                        color="#475569"
+                      />
+                    </View>
+                    <Text style={styles.gridItemTitle}>Red Cuarteles</Text>
+                    <Text style={styles.gridItemSub}>Apoyo mutuo provincial</Text>
                   </TouchableOpacity>
                 </View>
 

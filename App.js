@@ -3,6 +3,7 @@ import 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Platform, View, ActivityIndicator, StyleSheet, Alert, Text, TouchableOpacity, ScrollView, useWindowDimensions } from 'react-native';
 import * as Notifications from 'expo-notifications';
+import * as Location from 'expo-location';
 import { Audio } from 'expo-av';
 import { API_BASE_URL } from './src/config/api';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
@@ -10,7 +11,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import AppNavigator from './src/navigation/AppNavigator';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
-import { NotificationProvider } from './src/context/NotificationContext';
+import { SyncProvider, useSync } from './src/context/SyncContext';
+import { NotificationProvider, useNotifications } from './src/context/NotificationContext';
+import { subscribeSocketEvent, emitLiveGps } from './src/services/socketClient';
+import { haversineMeters } from './src/utils/geoHelper';
 
 export const navigationRef = createNavigationContainerRef();
 
@@ -76,15 +80,157 @@ global.stopAppSiren = async function() {
 };
 
 function AppContent() {
-  const { isLoading, user, token } = useAuth();
+  const { isLoading, user, token, getAuthHeaders } = useAuth();
+  const { socketConnected, executeOfflineSafe, setOfflineCache } = useSync();
+  const { addNotification } = useNotifications();
   const lastNotificationResponse = Platform.OS === 'web' ? null : Notifications.useLastNotificationResponse();
   const lastRedirectedAlertRef = useRef(null);
+  const [maydayBanner, setMaydayBanner] = useState(null);
+  const activeAlertGeoRef = useRef(null);
 
   useEffect(() => {
     if (user && token) {
       registrarTokenPush(user, token);
     }
   }, [user, token]);
+
+  // WebSockets en tiempo real: nueva alerta, MAYDAY crítico, apoyo inter-cuartel y alertas ERA
+  useEffect(() => {
+    if (!user || !token) return;
+
+    const unsubAlert = subscribeSocketEvent('alerta:nueva', (alerta) => {
+      playSiren();
+      addNotification({
+        id: `ws_alert_${alerta?.id || Date.now()}`,
+        title: alerta?.apoyo_mutuo ? 'APOYO MUTUO REQUERIDO' : 'NUEVA EMERGENCIA ACTIVA',
+        message: `${alerta?.subCategoriaAlerta?.nombre_sub_categoria || 'Emergencia'} en ${alerta?.ubicacion || 'Zona operativa'}`,
+        type: 'emergencia',
+        alertaId: alerta?.id,
+      });
+
+      if (alerta?.id && navigationRef.isReady() && user.rol === 'USER') {
+        lastRedirectedAlertRef.current = alerta.id;
+        navigationRef.navigate('MainApp', {
+          screen: 'Emergencia',
+          params: { alerta_id: alerta.id },
+        });
+      }
+    });
+
+    const unsubMayday = subscribeSocketEvent('mayday:critico', (md) => {
+      playSiren();
+      setMaydayBanner(md);
+      const nom = md?.usuario_afectado?.bombero
+        ? `${md.usuario_afectado.bombero.nombre} ${md.usuario_afectado.bombero.apellido}`
+        : md?.usuario_afectado?.nombre_usuario || 'Bombero';
+      addNotification({
+        id: `ws_mayday_${md?.id || Date.now()}`,
+        title: `🚨 MAYDAY - ${nom}`,
+        message: `${md?.motivo || 'Emergencia de bombero en escena'}`,
+        type: 'emergencia',
+        alertaId: md?.alerta_id,
+      });
+    });
+
+    const unsubApoyo = subscribeSocketEvent('apoyo:solicitado', (apoyo) => {
+      addNotification({
+        id: `ws_apoyo_${apoyo?.id || Date.now()}`,
+        title: `🤝 Apoyo solicitado por ${apoyo?.cuartel_solicitante?.codigo || 'Cuartel'}`,
+        message: apoyo?.recurso_solicitado || 'Unidad de apoyo requerida',
+        type: 'aviso',
+        alertaId: apoyo?.alerta_id,
+      });
+    });
+
+    const unsubReserva = subscribeSocketEvent('era:alerta_reserva', (ev) => {
+      addNotification({
+        id: `ws_era_${ev?.registro_id || Date.now()}`,
+        title: '⏳ ALERTA RESERVA DE AIRE ERA',
+        message: `${ev?.nombre || 'Efectivo'} ingresó en reserva de cilindro. Preparar relevo.`,
+        type: 'aviso',
+        alertaId: ev?.alerta_id,
+      });
+    });
+
+    return () => {
+      unsubAlert();
+      unsubMayday();
+      unsubApoyo();
+      unsubReserva();
+    };
+  }, [user, token, addNotification]);
+
+  // Geofencing automático (AX-14) + telemetría GPS por Socket cuando hay alerta activa
+  useEffect(() => {
+    if (!user || !token || Platform.OS === 'web') return;
+    let subscription = null;
+
+    const startGeo = async () => {
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status !== 'granted') return;
+
+        subscription = await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.Balanced,
+            timeInterval: 10000,
+            distanceInterval: 30,
+          },
+          async (pos) => {
+            const { latitude, longitude, heading, speed } = pos.coords;
+            const current = activeAlertGeoRef.current;
+
+            emitLiveGps({
+              alerta_id: current?.id || null,
+              latitud: latitude,
+              longitud: longitude,
+              rumbo: heading,
+              velocidad_kmh: speed != null && speed >= 0 ? Math.round(speed * 3.6) : null,
+              nombre: user?.nombre_usuario,
+            });
+
+            if (!current || current.estado === 'FINALIZADO') return;
+
+            if (current.latitud != null && current.longitud != null && !current.hora_arribo_escena) {
+              const distEscena = haversineMeters(latitude, longitude, current.latitud, current.longitud);
+              if (distEscena !== null && distEscena <= 110) {
+                current.hora_arribo_escena = new Date().toISOString();
+                await executeOfflineSafe({
+                  method: 'POST',
+                  path: `/alerta/${current.id}/geofence`,
+                  data: { evento: 'ARRIBO_ESCENA', origen: 'GEOFENCE' },
+                  description: `Arribo geofence incidente ${current.id.slice(0, 6)}`,
+                }).catch(() => {});
+              }
+            } else if (
+              current.hora_arribo_escena &&
+              !current.hora_regreso_base &&
+              current.cuartelLat != null &&
+              current.cuartelLng != null
+            ) {
+              const distBase = haversineMeters(latitude, longitude, current.cuartelLat, current.cuartelLng);
+              if (distBase !== null && distBase <= (current.cuartelRadio || 120)) {
+                current.hora_regreso_base = new Date().toISOString();
+                await executeOfflineSafe({
+                  method: 'POST',
+                  path: `/alerta/${current.id}/geofence`,
+                  data: { evento: 'REGRESO_BASE', origen: 'GEOFENCE' },
+                  description: `Regreso base geofence ${current.id.slice(0, 6)}`,
+                }).catch(() => {});
+              }
+            }
+          }
+        );
+      } catch (_err) {
+        // Silencioso si el navegador/emulador no soporta GPS continuo
+      }
+    };
+
+    startGeo();
+    return () => {
+      if (subscription) subscription.remove();
+    };
+  }, [user, token, executeOfflineSafe]);
 
   useEffect(() => {
     if (lastNotificationResponse && navigationRef.isReady()) {
@@ -98,13 +244,9 @@ function AppContent() {
     }
   }, [lastNotificationResponse]);
 
-  // ── BUG01 FIX: Global active alert poller for BOMBERO users ──────────────
-  // Polls /alerta/rango every 5s. If there's an active alert the bombero
-  // hasn't responded to, auto-navigate to the Emergencia tab.
+  // ── Poller de alertas activas (más rápido si WebSocket desconectado) + caché offline ──────
   useEffect(() => {
     if (!user || !token) return;
-    // Only poll for BOMBERO role — admins don't need auto-redirect
-    if (user.rol === 'ADMIN') return;
 
     let isMounted = true;
 
@@ -112,29 +254,43 @@ function AppContent() {
       if (!navigationRef.isReady() || !isMounted) return;
 
       try {
-        const headers = {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        };
+        const headers = getAuthHeaders();
 
-        // Query alerts from last 24 hours + 24h future buffer for clock skew
         const desde = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
         const hasta = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
         const res = await fetch(
           `${API_BASE_URL}/alerta/rango?fecha_desde=${encodeURIComponent(desde)}&fecha_hasta=${encodeURIComponent(hasta)}`,
-          { headers, signal: AbortSignal.timeout?.(4000) }
+          { headers, signal: AbortSignal.timeout?.(5000) }
         );
 
         if (!res.ok || !isMounted) return;
 
         const data = await res.json();
         const alertas = Array.isArray(data?.alertas) ? data.alertas : Array.isArray(data) ? data : [];
+        await setOfflineCache('alertas_recientes', alertas.slice(0, 20)).catch(() => {});
 
-        // BUG01 FIX: Si la alerta a la que redirigimos antes ya está finalizada,
-        // limpiar el ref para permitir redirección a nuevas alertas futuras
+        const primeraActiva = alertas.find((a) => (a.estadoAlerta?.nombre_estado || '') !== 'FINALIZADO');
+        if (primeraActiva) {
+          activeAlertGeoRef.current = {
+            id: primeraActiva.id,
+            estado: primeraActiva.estadoAlerta?.nombre_estado,
+            latitud: primeraActiva.latitud,
+            longitud: primeraActiva.longitud,
+            hora_arribo_escena: primeraActiva.hora_arribo_escena,
+            hora_regreso_base: primeraActiva.hora_regreso_base,
+            cuartelLat: primeraActiva.cuartel?.latitud,
+            cuartelLng: primeraActiva.cuartel?.longitud,
+            cuartelRadio: 120,
+          };
+        } else {
+          activeAlertGeoRef.current = null;
+        }
+
+        if (user.rol !== 'USER') return;
+
         if (lastRedirectedAlertRef.current) {
-          const prevAlert = alertas.find(a => a.id === lastRedirectedAlertRef.current);
+          const prevAlert = alertas.find((a) => a.id === lastRedirectedAlertRef.current);
           if (prevAlert) {
             const prevEstado = prevAlert.estadoAlerta?.nombre_estado || '';
             const prevLocalFinalized = await AsyncStorage.getItem(`finalized_alert_${prevAlert.id}`);
@@ -144,58 +300,49 @@ function AppContent() {
           }
         }
 
-        // Find active (non-finalized) alerts
         for (const alerta of alertas) {
           if (!isMounted) return;
 
           const estado = alerta.estadoAlerta?.nombre_estado || '';
           if (estado === 'FINALIZADO') continue;
 
-          // Check local finalization override
           const isLocallyFinalized = await AsyncStorage.getItem(`finalized_alert_${alerta.id}`);
           if (isLocallyFinalized === 'true') continue;
 
-          // Check if this bombero already responded
           const localResponse = await AsyncStorage.getItem(`local_response_${alerta.id}`);
           if (localResponse && localResponse !== 'PENDIENTE') continue;
 
-          // We found an unresponded active alert!
-          // Don't redirect repeatedly to the same alert
           if (lastRedirectedAlertRef.current === alerta.id) continue;
 
-          // Auto-navigate to Emergencia tab
           lastRedirectedAlertRef.current = alerta.id;
-          console.log('[BUG01] Auto-redirecting bombero to Emergencia for alert:', alerta.id);
 
           try {
             navigationRef.navigate('MainApp', {
               screen: 'Emergencia',
-              params: { alerta_id: alerta.id }
+              params: { alerta_id: alerta.id },
             });
           } catch (navErr) {
             console.log('[BUG01] Navigation error:', navErr);
           }
-          break; // Only redirect for the first unresponded alert
+          break;
         }
       } catch (err) {
-        // Silently ignore network errors — will retry on next poll
         if (err.name !== 'AbortError') {
-          console.log('[BUG01] Alert poll error:', err?.message);
+          console.log('[AlertPoll] error:', err?.message);
         }
       }
     };
 
-    // Initial check after a short delay (let navigation mount)
-    const initialTimeout = setTimeout(checkForActiveAlerts, 2000);
-    // Then poll every 5 seconds
-    const intervalId = setInterval(checkForActiveAlerts, 5000);
+    const initialTimeout = setTimeout(checkForActiveAlerts, 1800);
+    const pollMs = socketConnected ? 15000 : 5000;
+    const intervalId = setInterval(checkForActiveAlerts, pollMs);
 
     return () => {
       isMounted = false;
       clearTimeout(initialTimeout);
       clearInterval(intervalId);
     };
-  }, [user, token]);
+  }, [user, token, socketConnected, getAuthHeaders, setOfflineCache]);
 
   if (isLoading) {
     return (
@@ -206,9 +353,40 @@ function AppContent() {
   }
 
   return (
-    <NavigationContainer ref={navigationRef}>
-      <AppNavigator />
-    </NavigationContainer>
+    <View style={{ flex: 1 }}>
+      <NavigationContainer ref={navigationRef}>
+        <AppNavigator />
+      </NavigationContainer>
+
+      {maydayBanner && (
+        <View style={styles.maydayFloatingBanner}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.maydayBannerTitle}>🚨 ALERTA CRÍTICA MAYDAY</Text>
+            <Text style={styles.maydayBannerText}>
+              {(maydayBanner.usuario_afectado?.bombero
+                ? `${maydayBanner.usuario_afectado.bombero.nombre} ${maydayBanner.usuario_afectado.bombero.apellido}`
+                : maydayBanner.usuario_afectado?.nombre_usuario || 'Efectivo')}{' '}
+              — {maydayBanner.motivo}
+            </Text>
+          </View>
+          <TouchableOpacity
+            style={styles.maydayBannerBtn}
+            onPress={() => {
+              const targetAlerta = maydayBanner.alerta_id;
+              setMaydayBanner(null);
+              if (targetAlerta && navigationRef.isReady()) {
+                navigationRef.navigate('EscenaTactica', { alertaId: targetAlerta });
+              }
+            }}
+          >
+            <Text style={styles.maydayBannerBtnTxt}>IR A ESCENA</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => setMaydayBanner(null)} style={{ padding: 6 }}>
+            <Text style={{ color: '#fecaca', fontWeight: '800' }}>✕</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+    </View>
   );
 }
 
@@ -424,10 +602,12 @@ export default function App() {
         <View style={[styles.webPhoneContainer, desktopFrameStyle]}>
           <SafeAreaProvider>
             <AuthProvider>
-              <NotificationProvider>
-                <AppContent />
-                {renderCustomAlert()}
-              </NotificationProvider>
+              <SyncProvider>
+                <NotificationProvider>
+                  <AppContent />
+                  {renderCustomAlert()}
+                </NotificationProvider>
+              </SyncProvider>
             </AuthProvider>
           </SafeAreaProvider>
         </View>
@@ -438,10 +618,12 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <AuthProvider>
-        <NotificationProvider>
-          <AppContent />
-          {renderCustomAlert()}
-        </NotificationProvider>
+        <SyncProvider>
+          <NotificationProvider>
+            <AppContent />
+            {renderCustomAlert()}
+          </NotificationProvider>
+        </SyncProvider>
       </AuthProvider>
     </SafeAreaProvider>
   );
@@ -590,5 +772,42 @@ const styles = StyleSheet.create({
   },
   cancelButtonText: {
     color: '#cbd5e1',
+  },
+  maydayFloatingBanner: {
+    position: 'absolute',
+    top: 44,
+    left: 12,
+    right: 12,
+    backgroundColor: '#991b1b',
+    borderWidth: 2,
+    borderColor: '#f87171',
+    borderRadius: 14,
+    padding: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    zIndex: 9999,
+    elevation: 16,
+  },
+  maydayBannerTitle: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '900',
+  },
+  maydayBannerText: {
+    color: '#fee2e2',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  maydayBannerBtn: {
+    backgroundColor: '#fff',
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+  },
+  maydayBannerBtnTxt: {
+    color: '#991b1b',
+    fontSize: 11,
+    fontWeight: '900',
   },
 });

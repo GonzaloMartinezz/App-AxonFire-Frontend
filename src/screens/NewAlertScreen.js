@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ScrollView,
   View,
@@ -16,7 +16,9 @@ import * as Location from 'expo-location';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
 import { API_BASE_URL } from '../config/api';
 import LocationPicker from '../components/LocationPicker';
 import { styles } from '../styles/NewAlertScreenStyles';
@@ -64,7 +66,8 @@ const NIVELES_PRIORIDAD = ['BAJA', 'MEDIA', 'ALTA'];
 // ─── Componente principal ─────────────────────────────────────────────────────
 export default function NewAlertScreen({ navigation }) {
   const insets = useSafeAreaInsets();
-  const { token, user, logout } = useAuth();
+  const { token, user, logout, getAuthHeaders } = useAuth();
+  const { executeOfflineSafe, setOfflineCache, getOfflineCache } = useSync();
 
   const handleLogout = () => {
     Alert.alert(
@@ -89,6 +92,9 @@ export default function NewAlertScreen({ navigation }) {
   const [isLoading, setIsLoading] = useState(false);
   const [showTypePicker, setShowTypePicker] = useState(false);
   const [showSeverityPicker, setShowSeverityPicker] = useState(false);
+  const [fleetRec, setFleetRec] = useState(null);
+  const [selectedUnidades, setSelectedUnidades] = useState([]);
+  const [spatialWarnings, setSpatialWarnings] = useState([]);
 
   const parentState = navigation.getParent()?.getState();
   const isCurrentlyAdmin = parentState?.routeNames?.includes('Panel')
@@ -108,6 +114,82 @@ export default function NewAlertScreen({ navigation }) {
     }
   };
 
+  // Recomendador de Móviles en base al tipo de incidente + Estado de Aptitud Real
+  useEffect(() => {
+    let active = true;
+    const fetchRecommendations = async () => {
+      try {
+        const selectedType = TIPOS_INCIDENTE.find((t) => t.label === formData.type);
+        const res = await axios.post(
+          `${API_BASE_URL}/api/despacho/recomendar`,
+          {
+            sub_categoria_alerta_id: selectedType?.id || '1',
+            categoria_nombre: formData.type,
+            latitud: formData.latitud ? parseFloat(formData.latitud) : undefined,
+            longitud: formData.longitud ? parseFloat(formData.longitud) : undefined,
+          },
+          { headers: getAuthHeaders(), timeout: 8000 }
+        );
+        if (!active) return;
+        setFleetRec(res.data);
+        await setOfflineCache('fleet_rec_last', res.data).catch(() => {});
+        const topApto = res.data?.recomendadas?.[0]?.camion_id;
+        if (topApto && selectedUnidades.length === 0) {
+          setSelectedUnidades([topApto]);
+        }
+      } catch (_err) {
+        const cached = await getOfflineCache('fleet_rec_last', null);
+        if (active && cached) setFleetRec(cached);
+      }
+    };
+    fetchRecommendations();
+    return () => { active = false; };
+  }, [formData.type, formData.latitud, formData.longitud, getAuthHeaders]);
+
+  // Pre-análisis espacial de hidrantes y HAZMAT apenas selecciona coordenada
+  useEffect(() => {
+    const lat = parseFloat(formData.latitud);
+    const lng = parseFloat(formData.longitud);
+    if (Number.isNaN(lat) || Number.isNaN(lng)) {
+      setSpatialWarnings([]);
+      return;
+    }
+    axios
+      .get(`${API_BASE_URL}/api/maps/analisis-escena`, {
+        params: { latitud: lat, longitud: lng },
+        headers: getAuthHeaders(),
+        timeout: 6000,
+      })
+      .then((res) => setSpatialWarnings(res.data?.advertencias_tacticas || []))
+      .catch(() => {});
+  }, [formData.latitud, formData.longitud, getAuthHeaders]);
+
+  const toggleUnidadSelect = (camion) => {
+    if (camion.aptitud === 'FUERA_DE_SERVICIO') {
+      Alert.alert(
+        'Unidad Fuera de Servicio',
+        `${camion.nombre_camion} presenta bloqueadores: ${camion.bloqueadores?.join(', ')}`,
+        [
+          { text: 'No seleccionar', style: 'cancel' },
+          {
+            text: 'Incluir bajo responsabilidad',
+            style: 'destructive',
+            onPress: () =>
+              setSelectedUnidades((prev) =>
+                prev.includes(camion.camion_id) ? prev : [...prev, camion.camion_id]
+              ),
+          },
+        ]
+      );
+      return;
+    }
+    setSelectedUnidades((prev) =>
+      prev.includes(camion.camion_id)
+        ? prev.filter((id) => id !== camion.camion_id)
+        : [...prev, camion.camion_id]
+    );
+  };
+
   // ─── Submit ────────────────────────────────────────────────────────────────
   const submitAlertData = async () => {
     if (!formData.location) {
@@ -118,7 +200,6 @@ export default function NewAlertScreen({ navigation }) {
     let lat = parseFloat(formData.latitud);
     let lng = parseFloat(formData.longitud);
 
-    // Si las coordenadas no están seteadas o falló antes, intentamos una geocodificación nativa de último momento
     if (isNaN(lat) || isNaN(lng)) {
       try {
         const geocoded = await Location.geocodeAsync(formData.location);
@@ -152,21 +233,23 @@ export default function NewAlertScreen({ navigation }) {
         observaciones: formData.description || 'Sin descripción',
         prioridad: formData.prioridad,
         destinatariosIds: [],
+        unidadesIds: selectedUnidades,
       };
 
-      const response = await fetch(`${API_BASE_URL}/alerta/crear-con-notificacion`, {
+      const res = await executeOfflineSafe({
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
-        },
-        body: JSON.stringify(body),
+        path: '/alerta/crear-con-notificacion',
+        data: body,
+        description: `Alerta ${formData.type} (${formData.location})`,
       });
+      const data = res.data || {};
 
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Error al crear la alerta');
-
-      Alert.alert('Despacho Confirmado', 'Las unidades de emergencia han sido notificadas.');
+      Alert.alert(
+        res.queuedOffline ? 'Guardado en Cola Offline' : 'Despacho Confirmado',
+        res.queuedOffline
+          ? 'Sin señal: el despacho quedó persistido en SQLite y se emitirá automáticamente al reconectar.'
+          : 'Las unidades recomendadas y el personal del cuartel fueron despachados.'
+      );
       setFormData({
         type: 'INCENDIO ESTRUCTURAL',
         prioridad: 'ALTA',
@@ -175,18 +258,16 @@ export default function NewAlertScreen({ navigation }) {
         latitud: '',
         longitud: '',
       });
-      // RF-02: Redireccion segun rol tras emision de alerta
-      if (user?.rol === 'ADMIN') {
+      if (user?.rol === 'ADMIN' || user?.rol === 'SUPERADMIN') {
         navigation.navigate('AdminApp', { screen: 'Panel' });
       } else {
-        navigation.navigate('Mapa', { alertaId: data.id || data.alerta_id });
         navigation.navigate('MainApp', {
           screen: 'Mapa',
           params: { alertaId: data.id || data.alerta_id },
         });
       }
     } catch (error) {
-      Alert.alert('Error', error.message || 'No se pudo crear la alerta.');
+      Alert.alert('Error', error?.response?.data?.error || error.message || 'No se pudo crear la alerta.');
     } finally {
       setIsLoading(false);
     }
@@ -294,6 +375,80 @@ export default function NewAlertScreen({ navigation }) {
                 multiline
               />
 
+              {/* Advertencias geoespaciales inmediatas (Hidrantes / HAZMAT) */}
+              {spatialWarnings.length > 0 && (
+                <View style={extraStyles.recBox}>
+                  <Text style={extraStyles.recTitle}>🛰️ INTELIGENCIA GEOESPACIAL DE ZONA</Text>
+                  {spatialWarnings.map((w, i) => (
+                    <Text key={i} style={extraStyles.warnTxt}>{w}</Text>
+                  ))}
+                </View>
+              )}
+
+              {/* Recomendador inteligente de móviles & Semáforo de aptitud */}
+              {fleetRec && (
+                <View style={extraStyles.recBox}>
+                  <Text style={extraStyles.recTitle}>
+                    🚒 RECOMENDADOR DE FLOTA ({fleetRec.categoria_evaluada})
+                  </Text>
+                  {fleetRec.sin_moviles_aptos_locales && (
+                    <View style={extraStyles.fallbackBox}>
+                      <Text style={extraStyles.fallbackTxt}>
+                        ⚠️ Tu cuartel no registra unidades 100% APTAS. Cuarteles vecinos disponibles:
+                      </Text>
+                      {(fleetRec.fallback_inter_cuartel || []).slice(0, 2).map((fb) => (
+                        <Text key={fb.cuartel_id} style={extraStyles.fallbackSub}>
+                          • {fb.codigo} ({fb.ciudad}) — {fb.distancia_km ?? '?'} km · ETA {fb.eta_min ?? '?'} min ({fb.unidades_aptas.length} móviles APTO)
+                        </Text>
+                      ))}
+                      <TouchableOpacity
+                        style={extraStyles.fallbackBtn}
+                        onPress={() => navigation.navigate('CuartelesRed')}
+                      >
+                        <Text style={extraStyles.fallbackBtnTxt}>GESTIONAR APOYO INTER-CUARTEL</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+
+                  {[
+                    ...(fleetRec.recomendadas || []),
+                    ...(fleetRec.condicionales || []),
+                    ...(fleetRec.bloqueadas || []),
+                  ].map((cam) => {
+                    const selected = selectedUnidades.includes(cam.camion_id);
+                    const badgeColor =
+                      cam.aptitud === 'APTO'
+                        ? '#10b981'
+                        : cam.aptitud === 'CONDICIONAL'
+                          ? '#f59e0b'
+                          : '#ef4444';
+                    return (
+                      <TouchableOpacity
+                        key={cam.camion_id}
+                        style={[
+                          extraStyles.unitRow,
+                          selected && { borderColor: '#38bdf8', backgroundColor: '#162336' },
+                        ]}
+                        onPress={() => toggleUnidadSelect(cam)}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text style={extraStyles.unitName}>
+                            {selected ? '☑ ' : '☐ '}
+                            {cam.nombre_camion}
+                          </Text>
+                          <Text style={extraStyles.unitSub} numberOfLines={2}>
+                            {cam.razon_resumen}
+                          </Text>
+                        </View>
+                        <View style={[extraStyles.aptBadge, { backgroundColor: badgeColor }]}>
+                          <Text style={extraStyles.aptBadgeTxt}>{cam.aptitud}</Text>
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              )}
+
               {/* Botón submit */}
               <TouchableOpacity
                 style={[styles.primaryButton, { backgroundColor: colorPrimario }]}
@@ -318,3 +473,49 @@ export default function NewAlertScreen({ navigation }) {
     </View>
   );
 };
+
+const extraStyles = StyleSheet.create({
+  recBox: {
+    backgroundColor: '#161a24',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#2d3340',
+    padding: 12,
+    marginBottom: 14,
+    gap: 8,
+  },
+  recTitle: { color: '#f8fafc', fontSize: 12, fontWeight: '900', letterSpacing: 0.4 },
+  warnTxt: { color: '#fcd34d', fontSize: 12, lineHeight: 17 },
+  unitRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#12151d',
+    borderWidth: 1,
+    borderColor: '#262b38',
+    borderRadius: 10,
+    padding: 10,
+  },
+  unitName: { color: '#f8fafc', fontSize: 13, fontWeight: '800' },
+  unitSub: { color: '#94a3b8', fontSize: 11, marginTop: 2 },
+  aptBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
+  aptBadgeTxt: { color: '#fff', fontSize: 10, fontWeight: '900' },
+  fallbackBox: {
+    backgroundColor: 'rgba(239, 68, 68, 0.12)',
+    borderWidth: 1,
+    borderColor: '#ef4444',
+    borderRadius: 10,
+    padding: 10,
+    gap: 4,
+  },
+  fallbackTxt: { color: '#fecaca', fontSize: 12, fontWeight: '700' },
+  fallbackSub: { color: '#fde68a', fontSize: 11 },
+  fallbackBtn: {
+    backgroundColor: '#0284c7',
+    borderRadius: 8,
+    paddingVertical: 7,
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  fallbackBtnTxt: { color: '#fff', fontSize: 11, fontWeight: '900' },
+});

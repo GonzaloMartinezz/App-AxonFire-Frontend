@@ -18,10 +18,13 @@ import {
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { Audio } from 'expo-av';
 import { Vibration } from 'react-native';
+import * as Location from 'expo-location';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
 import { API_BASE_URL } from '../config/api';
 import { useNotifications } from '../context/NotificationContext';
 import ModalRevisionBolsos, { useRevisionBolsos } from '../components/ModalRevisionBolsos';
+import { haversineMeters, estimateEtaMinutes } from '../utils/geoHelper';
 import { styles } from '../styles/EmergencyScreenStyles';
 
 // ── Local Mock / Storage Helpers ─────────────────────────────────────────────
@@ -298,7 +301,7 @@ const inputStyles = StyleSheet.create({
 export default function EmergencyScreen({ route, navigation }) {
   // Parámetros de navegación y contexto de autenticación unificados
   const alertaId = route?.params?.alerta_id ?? null;
-  const { user, token: userToken, logout } = useAuth();
+  const { user, token: userToken, logout, getAuthHeaders } = useAuth();
   const handleLogout = () => {
     Alert.alert(
       'Cerrar Sesión',
@@ -310,7 +313,7 @@ export default function EmergencyScreen({ route, navigation }) {
     );
   };
   const irAlPanel = () => {
-    navigation.navigate(user?.rol === 'ADMIN' ? 'AdminApp' : 'MainApp', { screen: 'Panel' });
+    navigation.navigate(user?.rol === 'ADMIN' || user?.rol === 'SUPERADMIN' ? 'AdminApp' : 'MainApp', { screen: 'Panel' });
   };
   const irAAsistencia = (idTarget) => {
     const aid = idTarget || resolvedAlertaId || alertaId;
@@ -329,9 +332,15 @@ export default function EmergencyScreen({ route, navigation }) {
       }
     }
   };
+  const { executeOfflineSafe } = useSync();
   const { addNotification } = useNotifications();
   const usuarioId = user?.id ?? null;
   const token = userToken ?? user?.token ?? null;
+
+  const [camionesActivos, setCamionesActivos] = useState([]);
+  const [movilAbordadoId, setMovilAbordadoId] = useState(null);
+  const [modalidadElegida, setModalidadElegida] = useState('CUARTEL');
+  const [gpsSugerencia, setGpsSugerencia] = useState(null);
 
   // Estados de control y mutación de datos (dev)
   const [respuesta, setRespuesta] = useState(null);
@@ -357,6 +366,42 @@ export default function EmergencyScreen({ route, navigation }) {
       setLoadingAlerta(true);   // Mostrar loading mientras carga la nueva alerta
     }
   }, [alertaId]);
+
+  // Cargar flota activa y sugerencia GPS (CUARTEL vs DIRECTO)
+  useEffect(() => {
+    if (!token) return;
+    axios
+      .get(`${API_BASE_URL}/camiones/activos`, { headers: getAuthHeaders(), timeout: 8000 })
+      .then((res) => setCamionesActivos(Array.isArray(res.data) ? res.data : []))
+      .catch(() => {});
+  }, [token, getAuthHeaders]);
+
+  useEffect(() => {
+    if (Platform.OS === 'web' || !alertaData?.latitud || !alertaData?.longitud) return;
+    Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
+      .then((pos) => {
+        const myLat = pos.coords.latitude;
+        const myLon = pos.coords.longitude;
+        const distEscena = haversineMeters(myLat, myLon, alertaData.latitud, alertaData.longitud);
+        const cLat = alertaData.cuartel?.latitud;
+        const cLon = alertaData.cuartel?.longitud;
+        const distCuartel = cLat != null && cLon != null ? haversineMeters(myLat, myLon, cLat, cLon) : null;
+        if (distEscena != null) {
+          const rec =
+            distCuartel != null && (distEscena <= 2500 || distEscena < distCuartel) ? 'DIRECTO' : 'CUARTEL';
+          setGpsSugerencia({
+            recomendacion: rec,
+            distEscenaM: distEscena,
+            distCuartelM: distCuartel,
+            etaEscenaMin: estimateEtaMinutes(distEscena, 42),
+            etaCuartelMin: distCuartel != null ? estimateEtaMinutes(distCuartel, 42) : null,
+            myLat,
+            myLon,
+          });
+        }
+      })
+      .catch(() => {});
+  }, [alertaData?.id, alertaData?.latitud, alertaData?.longitud]);
 
   // ── AX-14: Tiempos críticos ──────────────────────────────────────────────
   // Hora de llamado: se captura automáticamente al confirmar (o desde alertaData)
@@ -714,7 +759,7 @@ export default function EmergencyScreen({ route, navigation }) {
   }
 
   // ── Confirmar/rechazar asistencia ────────────────────────────────────────
-  async function enviarRespuesta(estadoRespuesta) {
+  async function enviarRespuesta(estadoRespuesta, modalidad = 'CUARTEL') {
     const targetAlertaId = resolvedAlertaId || alertaId;
     if (!targetAlertaId || !usuarioId) {
       await stopEmergencyAlert();
@@ -728,25 +773,30 @@ export default function EmergencyScreen({ route, navigation }) {
 
     setLoading(true);
     setError(null);
+    setModalidadElegida(modalidad);
     try {
-      const headers = { 'Content-Type': 'application/json' };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const etaMin =
+        modalidad === 'DIRECTO'
+          ? gpsSugerencia?.etaEscenaMin
+          : gpsSugerencia?.etaCuartelMin;
 
-      // ── Mutación y Persistencia de la Respuesta ────────────────────────────
+      const bodyPayload = {
+        estado_respuesta: estadoRespuesta,
+        modalidad_respuesta: modalidad,
+        ...(gpsSugerencia?.myLat != null
+          ? { latitud_respuesta: gpsSugerencia.myLat, longitud_respuesta: gpsSugerencia.myLon }
+          : {}),
+        ...(etaMin != null ? { eta_minutos: etaMin } : {}),
+        fecha_hora: new Date().toISOString(),
+      };
+
       try {
-        const res = await fetch(
-          `${API_BASE_URL}/respuestas_alertas/responder/${targetAlertaId}`,
-          {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              estado_respuesta: estadoRespuesta,
-              fecha_hora: new Date().toISOString(),
-            }),
-          }
-        );
-
-        if (!res.ok) throw new Error(`HTTP Error Status: ${res.status}`);
+        await executeOfflineSafe({
+          method: 'POST',
+          path: `/respuestas_alertas/responder/${targetAlertaId}`,
+          data: bodyPayload,
+          description: `Respuesta ${estadoRespuesta} (${modalidad})`,
+        });
       } catch (err) {
         console.log('Error responding to alert on backend, executing local sync override:', err);
       }
@@ -832,35 +882,61 @@ export default function EmergencyScreen({ route, navigation }) {
       return;
     }
 
+    const targetAlertaId = resolvedAlertaId || alertaId;
     setGuardandoTiempos(true);
     try {
-      const headers = { 'Content-Type': 'application/json' };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-
       const mensaje =
         `TIEMPOS CRÍTICOS — ` +
         `Llamado: ${horaLlamado} | ` +
         `Salida: ${horaSalida} | ` +
         `Regreso: ${horaRegreso || 'pendiente'}`;
 
-      const res = await fetch(`${API_BASE_URL}/registros_comunicacion/crear`, {
+      const res = await executeOfflineSafe({
         method: 'POST',
-        headers,
-        body: JSON.stringify({
-          alerta_id: alertaId,
+        path: '/registros_comunicacion/crear',
+        data: {
+          alerta_id: targetAlertaId,
           mensaje,
           tipo_comunicacion: 'INFORMACION',
           fecha_hora: new Date().toISOString(),
-        }),
+        },
+        description: `Tiempos críticos (${horaSalida})`,
       });
-
-      if (!res.ok) throw new Error(`Error ${res.status}`);
-      Alert.alert('✅ Tiempos guardados', 'Los tiempos críticos fueron registrados correctamente.');
+      Alert.alert(
+        res.queuedOffline ? '🕒 Guardado Offline' : '✅ Tiempos guardados',
+        res.queuedOffline
+          ? 'Sin conexión: los tiempos quedaron en la cola SQLite para enviarse automáticamente.'
+          : 'Los tiempos críticos fueron registrados correctamente.'
+      );
     } catch (err) {
       console.error('Error guardando tiempos:', err);
       Alert.alert('Error', 'No se pudieron guardar los tiempos. Intentá de nuevo.');
     } finally {
       setGuardandoTiempos(false);
+    }
+  }
+
+  async function abordarCamion(camion) {
+    const targetAlertaId = resolvedAlertaId || alertaId;
+    if (!targetAlertaId || !camion?.id) return;
+    try {
+      const res = await executeOfflineSafe({
+        method: 'POST',
+        path: '/api/despacho/abordar',
+        data: {
+          alerta_id: targetAlertaId,
+          camion_id: camion.id,
+          es_chofer: false,
+        },
+        description: `Abordar ${camion.nombre_camion}`,
+      });
+      setMovilAbordadoId(camion.id);
+      Alert.alert(
+        res.queuedOffline ? 'Guardado Offline' : '🚒 Abordaje Registrado',
+        `Quedaste asignado a la dotación de ${camion.nombre_camion}.`
+      );
+    } catch (err) {
+      Alert.alert('Error', err?.response?.data?.error || err.message);
     }
   }
 
@@ -986,6 +1062,51 @@ export default function EmergencyScreen({ route, navigation }) {
                 <MaterialCommunityIcons name="clock-outline" size={14} color="#90a4ae" />
                 <Text style={styles.confirmationTime}>{currentTime} HS</Text>
               </View>
+
+              {/* Botón Control de Escena (Zona Caliente / ERA / MAYDAY) y Tablero */}
+              <TouchableOpacity
+                style={[styles.boardAccessButton, { backgroundColor: '#b91c1c', marginBottom: 8 }]}
+                onPress={() => navigation.navigate('EscenaTactica', { alertaId: resolvedAlertaId || alertaId })}
+                activeOpacity={0.85}
+              >
+                <MaterialCommunityIcons name="fire-alert" size={20} color="#fff" />
+                <Text style={styles.boardAccessButtonText}>ESCENA: ZONA CALIENTE / ERA / MAYDAY</Text>
+              </TouchableOpacity>
+
+              {esAceptado && camionesActivos.length > 0 && (
+                <View style={{ width: '100%', marginTop: 8, marginBottom: 6 }}>
+                  <Text style={{ color: '#94a3b8', fontSize: 11, fontWeight: '800', marginBottom: 6, textAlign: 'center' }}>
+                    {modalidadElegida === 'DIRECTO'
+                      ? 'MODALIDAD: DIRECTO A ESCENA (OPCIONAL: REGISTRAR MÓVIL)'
+                      : '¿EN QUÉ MÓVIL SALÍS? (OPCIONAL)'}
+                  </Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    {camionesActivos.map((cam) => {
+                      const sel = movilAbordadoId === cam.id;
+                      return (
+                        <TouchableOpacity
+                          key={cam.id}
+                          onPress={() => abordarCamion(cam)}
+                          style={{
+                            backgroundColor: sel ? '#0284c7' : '#232732',
+                            borderWidth: 1,
+                            borderColor: sel ? '#38bdf8' : '#334155',
+                            paddingHorizontal: 12,
+                            paddingVertical: 7,
+                            borderRadius: 999,
+                            marginRight: 8,
+                          }}
+                        >
+                          <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>
+                            🚒 {sel ? 'A BORDO: ' : 'Me subí a '}
+                            {cam.nombre_camion}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+              )}
 
               {/* Botón premium de acceso al Tablero de Asistencia */}
               <TouchableOpacity
@@ -1288,23 +1409,50 @@ export default function EmergencyScreen({ route, navigation }) {
                 </View>
               )}
 
+              {gpsSugerencia && (
+                <View style={{ backgroundColor: '#1a2333', borderColor: '#0284c7', borderWidth: 1, borderRadius: 10, padding: 10, marginBottom: 10 }}>
+                  <Text style={{ color: '#38bdf8', fontSize: 11, fontWeight: '900' }}>
+                    🧭 SUGERENCIA POR UBICACIÓN GPS
+                  </Text>
+                  <Text style={{ color: '#e2e8f0', fontSize: 12, marginTop: 2 }}>
+                    Distancia a escena: {(gpsSugerencia.distEscenaM / 1000).toFixed(1)} km (~{gpsSugerencia.etaEscenaMin} min).
+                    {gpsSugerencia.recomendacion === 'DIRECTO'
+                      ? ' Estás más cerca del incidente: conviene ir DIRECTO A ESCENA.'
+                      : ' Conviene acudir al CUARTEL para salir en móvil.'}
+                  </Text>
+                </View>
+              )}
+
               <View style={styles.actions}>
                 <TouchableOpacity
                   style={[styles.confirmButton, loading && styles.buttonDisabled]}
-                  onPress={() => enviarRespuesta('ACEPTADO')}
+                  onPress={() => enviarRespuesta('ACEPTADO', 'CUARTEL')}
                   disabled={loading}
                 >
                   {loading ? (
                     <ActivityIndicator size="small" color="#fff" />
                   ) : (
-                    <MaterialCommunityIcons name="check-circle-outline" size={20} color="#fff" />
+                    <MaterialCommunityIcons name="office-building-marker" size={20} color="#fff" />
                   )}
-                  <Text style={styles.buttonText}>CONFIRMAR ASISTENCIA</Text>
+                  <Text style={styles.buttonText}>VOY AL CUARTEL</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.confirmButton, { backgroundColor: '#0284c7' }, loading && styles.buttonDisabled]}
+                  onPress={() => enviarRespuesta('ACEPTADO', 'DIRECTO')}
+                  disabled={loading}
+                >
+                  {loading ? (
+                    <ActivityIndicator size="small" color="#fff" />
+                  ) : (
+                    <MaterialCommunityIcons name="map-marker-path" size={20} color="#fff" />
+                  )}
+                  <Text style={styles.buttonText}>VOY DIRECTO A ESCENA</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
                   style={[styles.rejectButton, loading && styles.buttonDisabled]}
-                  onPress={() => enviarRespuesta('RECHAZADO')}
+                  onPress={() => enviarRespuesta('RECHAZADO', 'CUARTEL')}
                   disabled={loading}
                 >
                   {loading ? (
@@ -1313,6 +1461,15 @@ export default function EmergencyScreen({ route, navigation }) {
                     <MaterialCommunityIcons name="close-circle-outline" size={20} color="#fff" />
                   )}
                   <Text style={styles.buttonText}>RECHAZAR</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.boardAccessButton, { backgroundColor: '#b91c1c' }]}
+                  onPress={() => navigation.navigate('EscenaTactica', { alertaId: resolvedAlertaId || alertaId })}
+                  activeOpacity={0.8}
+                >
+                  <MaterialCommunityIcons name="fire-alert" size={20} color="#fff" />
+                  <Text style={styles.boardAccessButtonText}>ESCENA / ZONA CALIENTE / MAYDAY</Text>
                 </TouchableOpacity>
 
                 {/* Acceso siempre disponible al Tablero de Asistencia */}

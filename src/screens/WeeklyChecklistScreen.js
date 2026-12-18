@@ -19,6 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import DamageReportField, { isDamageReportComplete } from '../components/DamageReportField';
 import { API_BASE_URL } from '../config/api';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
 import SelectorBomberos from '../components/SelectorBomberos';
 import { useNotifications } from '../context/NotificationContext';
 import { styles } from '../styles/WeeklyChecklistScreenStyles';
@@ -129,6 +130,7 @@ function groupDetailsBySector(detalles) {
 export default function WeeklyChecklistScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
   const { user, token, logout } = useAuth();
+  const { executeOfflineSafe } = useSync();
   const handleLogout = () => {
     Alert.alert(
       "Cerrar Sesión",
@@ -547,12 +549,12 @@ export default function WeeklyChecklistScreen({ navigation, route }) {
         acompanantesIds: acompanantes.map(b => b.usuario_id),
       };
 
-      const res = await fetch(`${API_BASE_URL}/checklist/guardar`, {
+      await executeOfflineSafe({
         method: 'POST',
-        headers,
-        body: JSON.stringify(body),
+        path: '/checklist/guardar',
+        data: body,
+        description: `Checklist diario ${camionSeleccionado.nombre_camion}`,
       });
-      if (!res.ok) throw new Error(`Error ${res.status}`);
 
       // Respaldo local offline
       try {
@@ -727,23 +729,18 @@ export default function WeeklyChecklistScreen({ navigation, route }) {
         controlado: data.status === 'ok' ? 'CHEQUEADO' : 'FALTANTE',
         ...(data.status === 'fail' && data.justification ? { observaciones: data.justification } : {}),
       }));
-      // API Post attempt
+      // API Post attempt (con cola Outbox offline SQLite idempotente)
       try {
         const detallesValidos = detalles.filter(d => !String(d.herramientaId).startsWith('fixed_'));
-        const res = await fetch(`${API_BASE_URL}/checklist_cuartel/`, {
+        await executeOfflineSafe({
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({
+          path: '/checklist_cuartel/',
+          data: {
             usuarioId: userId,
             detalles: detallesValidos,
-          }),
+          },
+          description: 'Checklist semanal de cuartel',
         });
-        if (!res.ok) {
-          console.warn('Backend returned error for checklist_cuartel POST:', res.status);
-        }
       } catch (err) {
         console.log('Error posting to backend, using local persistence:', err);
       }

@@ -55,12 +55,24 @@ export default function LoginScreen({ navigation }) {
         throw new Error(data.error || 'Error en el inicio de sesión');
       }
 
-      await login({ id: data.id, rol: data.rol, nombre_usuario: data.nombre_usuario || username }, data.token);
+      await login(
+        {
+          id: data.id,
+          rol: data.rol,
+          nombre_usuario: data.nombre_usuario || username,
+          cuartel_id: data.cuartel_id,
+          cuartel: data.cuartel || null,
+          bombero: data.bombero || null,
+        },
+        data.token
+      );
 
-      if (data.rol === 'ADMIN') {
-        Alert.alert('Acceso Administrador', 'Bienvenido a Axon Fire');
+      if (data.rol === 'SUPERADMIN') {
+        Alert.alert('Comando Provincial', 'Bienvenido a la Red Multi-Cuartel Axon Fire');
+      } else if (data.rol === 'ADMIN') {
+        Alert.alert('Acceso Administrador', `Bienvenido a ${data.cuartel?.nombre || 'Axon Fire'}`);
       } else {
-        Alert.alert('Acceso Autorizado', 'Bienvenido a Axon Fire');
+        Alert.alert('Acceso Autorizado', `Bienvenido a ${data.cuartel?.nombre || 'Axon Fire'}`);
       }
     } catch (error) {
       Alert.alert('Error de Acceso', error.message || 'Credenciales no reconocidas por el sistema.');

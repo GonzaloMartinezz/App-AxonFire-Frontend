@@ -19,6 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
 import { API_BASE_URL } from '../config/api';
 import { styles } from '../styles/MantenimientoHidraulicoScreenStyles';
 
@@ -64,6 +65,7 @@ async function saveStoredHydraulicIds(ids) {
 export default function MantenimientoHidraulicoScreen({ navigation, isEmbedded = false }) {
   const insets = useSafeAreaInsets();
   const { token, logout } = useAuth();
+  const { executeOfflineSafe } = useSync();
 
   const [herramientas, setHerramientas] = useState([]);
   const [todasHerramientas, setTodasHerramientas] = useState([]);
@@ -258,8 +260,11 @@ export default function MantenimientoHidraulicoScreen({ navigation, isEmbedded =
         observaciones: observaciones.trim() || undefined,
       };
 
-      await axios.post(`${API_BASE_URL}/mantenimiento_herramientas/guardar`, body, {
-        headers: { Authorization: `Bearer ${token}` },
+      await executeOfflineSafe({
+        method: 'POST',
+        path: '/mantenimiento_herramientas/guardar',
+        data: body,
+        description: `Mantenimiento ${herramientaSeleccionada.nombre_herramienta}`,
       });
 
       const nombreGuardado = herramientaSeleccionada.nombre_herramienta;

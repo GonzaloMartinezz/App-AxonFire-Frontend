@@ -40,6 +40,8 @@ import EstadisticasScreen from "../screens/EstadisticasScreen";
 import GestionPoisScreen from "../screens/GestionPoisScreen";
 import GestionMovilesScreen from "../screens/GestionMovilesScreen";
 import GestionBolsosScreen from "../screens/GestionBolsosScreen";
+import EscenaTacticaScreen from "../screens/EscenaTacticaScreen";
+import CuartelesRedScreen from "../screens/CuartelesRedScreen";
 
 const Stack = createStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -317,6 +319,8 @@ function AdminTabNavigator() {
 export default function AppNavigator() {
   const { token, user } = useAuth();
 
+  const isAdmin = user?.rol === "ADMIN" || user?.rol === "SUPERADMIN";
+
   return (
     <Stack.Navigator screenOptions={{ headerShown: false }}>
       {!token ? (
@@ -327,7 +331,7 @@ export default function AppNavigator() {
       ) : (
         // Pantallas de la App (Logueado)
         <>
-          {user?.rol === "ADMIN" && (
+          {isAdmin && (
             <Stack.Screen name="AdminApp" component={AdminTabNavigator} />
           )}
           <Stack.Screen name="MainApp" component={MainTabNavigator} />
@@ -342,7 +346,7 @@ export default function AppNavigator() {
           <Stack.Screen name="NewAlert" component={NewAlertScreen} />
 
           {/* RF-04: Pantallas restringidas solo para ADMIN */}
-          {user?.rol === "ADMIN" && (
+          {isAdmin && (
             <>
               <Stack.Screen
                 name="AddFirefighter"
@@ -366,6 +370,8 @@ export default function AppNavigator() {
           />
           <Stack.Screen name="Emergency" component={EmergencyScreen} />
           <Stack.Screen name="Reports" component={ReportsScreen} />
+          <Stack.Screen name="EscenaTactica" component={EscenaTacticaScreen} />
+          <Stack.Screen name="CuartelesRed" component={CuartelesRedScreen} />
 
           {/* Pantallas nuevas */}
           <Stack.Screen name="PanelControl" component={PanelControlScreen} />

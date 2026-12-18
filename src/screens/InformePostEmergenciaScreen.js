@@ -33,6 +33,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { API_BASE_URL } from '../config/api';
 import { useAuth } from '../context/AuthContext';
+import { useSync } from '../context/SyncContext';
 import { styles } from '../styles/InformePostEmergenciaScreenStyles';
 
 function parseDateLocal(dateInput) {
@@ -100,7 +101,8 @@ export default function InformePostEmergenciaScreen({ navigation, route }) {
   const alertaId = route?.params?.alertaId || null;
   const token = route?.params?.token || '';
   const rol = route?.params?.rol || 'BOMBERO';
-  const { logout } = useAuth();
+  const { logout, getAuthHeaders } = useAuth();
+  const { executeOfflineSafe } = useSync();
 
   const handleLogout = () => {
     Alert.alert(
@@ -204,20 +206,19 @@ export default function InformePostEmergenciaScreen({ navigation, route }) {
 
     setGuardando(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/informes/${alertaId}/guardar`, {
+      const res = await executeOfflineSafe({
         method: 'PATCH',
-        headers,
-        body: JSON.stringify({
-          observaciones_admin: observaciones,
-        }),
+        path: `/informes/${alertaId}/guardar`,
+        data: { observaciones_admin: observaciones },
+        description: `Informe Post-Emergencia ${String(alertaId).slice(0, 6)}`,
       });
-
-      if (!res.ok) throw new Error(`Error ${res.status}`);
 
       setGuardadoOk(true);
       Alert.alert(
-        '✅ Informe guardado',
-        'El informe post-emergencia fue registrado correctamente.',
+        res.queuedOffline ? '🕒 Guardado Offline' : '✅ Informe guardado',
+        res.queuedOffline
+          ? 'Sin conexión: el borrador se guardó localmente y se sincronizará automáticamente.'
+          : 'El informe post-emergencia fue registrado correctamente.',
         [{ text: 'OK' }]
       );
     } catch (err) {
