@@ -16,19 +16,35 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useFocusEffect } from "@react-navigation/native";
 import { API_BASE_URL } from "../config/api";
 import { useAuth } from "../context/AuthContext";
+import TacticalHeaderBar from "../components/TacticalHeaderBar";
 import { styles } from "../styles/GestionBolsosScreenStyles";
 import ToolStockPicker from "../components/ToolStockPicker";
 
 export default function GestionBolsosScreen({ navigation }) {
   const insets = useSafeAreaInsets();
-  const { token, logout } = useAuth();
+  const {
+    user,
+    token,
+    logout,
+    isSuperAdmin,
+    isAllProvincial,
+    activeCuartelId,
+    cuarteles,
+    getAuthHeaders,
+  } = useAuth();
+  const cuartelesActivos = (cuarteles || []).filter((c) => c.activo !== false);
 
   const authHeaders = {
     "Content-Type": "application/json",
+    ...getAuthHeaders(),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 
   const handleLogout = () => {
+    if (Platform.OS === "web") {
+      logout();
+      return;
+    }
     Alert.alert(
       "Cerrar Sesión",
       "¿Estás seguro que deseas cerrar sesión?",
@@ -52,6 +68,7 @@ export default function GestionBolsosScreen({ navigation }) {
   const [selectedBolsoId, setSelectedBolsoId] = useState(null);
   const [selectedInventarioId, setSelectedInventarioId] = useState(null);
   const [selectedToolId, setSelectedToolId] = useState(null);
+  const [selectedCuartelId, setSelectedCuartelId] = useState("");
   const [editingToolName, setEditingToolName] = useState("");
 
   const [herramientasStock, setHerramientasStock] = useState([]);
@@ -59,14 +76,23 @@ export default function GestionBolsosScreen({ navigation }) {
 
   const [bolsosInventory, setBolsosInventory] = useState({});
 
+  const resolveDefaultCuartelId = () =>
+    (activeCuartelId && activeCuartelId !== "ALL" ? activeCuartelId : null) ||
+    user?.cuartel_id ||
+    cuartelesActivos[0]?.id ||
+    "cuartel_yb";
+
   useEffect(() => {
+    setExpandedId(null);
+    setBolsosInventory({});
     fetchBolsos();
-  }, []);
+    fetchHerramientasStock();
+  }, [activeCuartelId]);
 
   useFocusEffect(
     useCallback(() => {
       fetchHerramientasStock();
-    }, [token])
+    }, [token, activeCuartelId])
   );
 
   const fetchBolsos = async () => {
@@ -256,12 +282,22 @@ export default function GestionBolsosScreen({ navigation }) {
     setSubmitting(true);
     try {
       if (modalType === "NUEVO_BOLSO") {
+        const targetCuartelId = selectedCuartelId || resolveDefaultCuartelId();
+        if (isSuperAdmin && isAllProvincial && !targetCuartelId) {
+          Alert.alert("Error", "Seleccioná el cuartel de destino.");
+          return;
+        }
+        const headersPost = { ...authHeaders };
+        if (isSuperAdmin && targetCuartelId) {
+          headersPost["x-cuartel-id"] = targetCuartelId;
+        }
         const res = await fetch(`${API_BASE_URL}/bolsos`, {
           method: "POST",
-          headers: authHeaders,
+          headers: headersPost,
           body: JSON.stringify({
             nombre_bolso: inputValue.trim(),
             estado: "ACTIVO",
+            ...(isSuperAdmin && targetCuartelId ? { cuartel_id: targetCuartelId } : {}),
           }),
         });
         if (!res.ok) {
@@ -339,6 +375,7 @@ export default function GestionBolsosScreen({ navigation }) {
     setSelectedBolsoId(options.bolsoId || null);
     setSelectedInventarioId(options.inventarioId || null);
     setSelectedToolId(options.herramientaId || null);
+    setSelectedCuartelId(options.cuartelId || resolveDefaultCuartelId());
     setEditingToolName(options.toolName || "");
     setInputValue(options.initialName || "");
     setQuantityValue(options.initialQty !== undefined ? String(options.initialQty) : "1");
@@ -368,6 +405,11 @@ export default function GestionBolsosScreen({ navigation }) {
 
     const isPickerModal =
       modalType === "NUEVA_HERRAMIENTA" || modalType === "EDITAR_CANTIDAD_HERRAMIENTA";
+    const activeBolso = bolsos.find((b) => b.id === selectedBolsoId);
+    const availableToolsForBolso =
+      activeBolso?.cuartel_id
+        ? herramientasStock.filter((t) => !t.cuartel_id || t.cuartel_id === activeBolso.cuartel_id)
+        : herramientasStock;
 
     return (
       <View style={styles.modalView}>
@@ -376,9 +418,40 @@ export default function GestionBolsosScreen({ navigation }) {
           <Text style={styles.modalTitle}>{modalMeta.title}</Text>
         </View>
 
+        {modalType === "NUEVO_BOLSO" && isSuperAdmin && isAllProvincial && (
+          <View style={{ marginBottom: 12 }}>
+            <Text style={{ color: "#94a3b8", fontSize: 10, fontWeight: "800", marginBottom: 6, letterSpacing: 1 }}>
+              CUARTEL DE DESTINO
+            </Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+              {cuartelesActivos.map((c) => {
+                const selected = selectedCuartelId === c.id;
+                return (
+                  <TouchableOpacity
+                    key={c.id}
+                    onPress={() => setSelectedCuartelId(c.id)}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 7,
+                      borderRadius: 6,
+                      borderWidth: 1,
+                      borderColor: selected ? "#38bdf8" : "#334155",
+                      backgroundColor: selected ? "rgba(56, 189, 248, 0.16)" : "#1e293b",
+                    }}
+                  >
+                    <Text style={{ color: selected ? "#f8fafc" : "#94a3b8", fontSize: 11, fontWeight: "700" }}>
+                      {c.codigo} · {c.ciudad}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+        )}
+
         {isPickerModal ? (
           <ToolStockPicker
-            tools={herramientasStock}
+            tools={availableToolsForBolso}
             selectedToolId={selectedToolId}
             onSelectTool={setSelectedToolId}
             quantity={quantityValue}
@@ -442,6 +515,8 @@ export default function GestionBolsosScreen({ navigation }) {
           <MaterialCommunityIcons name="logout" size={20} color="#e11d48" />
         </TouchableOpacity>
       </View>
+
+      <TacticalHeaderBar onPressCuarteles={() => navigation?.navigate?.("CuartelesRed")} />
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         <Text style={styles.subtitle}>LOGÍSTICA</Text>
@@ -510,24 +585,35 @@ export default function GestionBolsosScreen({ navigation }) {
                       >
                         {bolso.nombre_bolso?.toUpperCase()}
                       </Text>
-                      <View
-                        style={[
-                          styles.statusBadge,
-                          {
-                            backgroundColor: isActivo
-                              ? "rgba(34, 197, 94, 0.15)"
-                              : "rgba(100, 116, 139, 0.2)",
-                          },
-                        ]}
-                      >
-                        <Text
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        {(bolso.cuartel?.codigo || bolso.cuartel_id) && (
+                          <View style={[styles.statusBadge, { backgroundColor: "rgba(56, 189, 248, 0.14)" }]}>
+                            <Text style={[styles.statusBadgeText, { color: "#38bdf8" }]}>
+                              {bolso.cuartel?.codigo ||
+                                cuarteles.find((c) => c.id === bolso.cuartel_id)?.codigo ||
+                                bolso.cuartel_id}
+                            </Text>
+                          </View>
+                        )}
+                        <View
                           style={[
-                            styles.statusBadgeText,
-                            { color: isActivo ? "#4ade80" : "#94a3b8" },
+                            styles.statusBadge,
+                            {
+                              backgroundColor: isActivo
+                                ? "rgba(34, 197, 94, 0.15)"
+                                : "rgba(100, 116, 139, 0.2)",
+                            },
                           ]}
                         >
-                          {isActivo ? "ACTIVO" : "INACTIVO"}
-                        </Text>
+                          <Text
+                            style={[
+                              styles.statusBadgeText,
+                              { color: isActivo ? "#4ade80" : "#94a3b8" },
+                            ]}
+                          >
+                            {isActivo ? "ACTIVO" : "INACTIVO"}
+                          </Text>
+                        </View>
                       </View>
                     </View>
                   </View>

@@ -267,8 +267,12 @@ const inputStyles = StyleSheet.create({
 export default function AlertDetailScreen({ route, navigation }) {
   const insets = useSafeAreaInsets();
   const alertaId = route?.params?.alerta_id ?? null;
-  const { token, user, logout } = useAuth();
+  const { token, user, logout, getAuthHeaders } = useAuth();
   const handleLogout = () => {
+    if (Platform.OS === 'web') {
+      logout();
+      return;
+    }
     Alert.alert(
       'Cerrar Sesión',
       '¿Estás seguro que deseas cerrar sesión?',
@@ -279,6 +283,7 @@ export default function AlertDetailScreen({ route, navigation }) {
     );
   };
   const rol = user?.rol || 'BOMBERO';
+  const isAdminRole = rol === 'ADMIN' || rol === 'SUPERADMIN';
 
   const abrirInforme = () => {
     navigation.navigate('InformePostEmergencia', {
@@ -315,6 +320,7 @@ export default function AlertDetailScreen({ route, navigation }) {
     try {
       const headers = {
         'Content-Type': 'application/json',
+        ...getAuthHeaders(),
         'Authorization': `Bearer ${token}`
       };
 
@@ -510,7 +516,7 @@ export default function AlertDetailScreen({ route, navigation }) {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 60000);
       const response = await fetch(`${API_BASE_URL}/informes/${alertaId}/pdf`, {
-        headers: { 'Authorization': `Bearer ${token}` },
+        headers: { ...getAuthHeaders(), 'Authorization': `Bearer ${token}` },
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
@@ -574,6 +580,7 @@ export default function AlertDetailScreen({ route, navigation }) {
                   method: 'POST',
                   headers: {
                     'Content-Type': 'application/json',
+                    ...getAuthHeaders(),
                     'Authorization': `Bearer ${token}`
                   },
                   body: JSON.stringify(newLog)
@@ -626,6 +633,7 @@ export default function AlertDetailScreen({ route, navigation }) {
     try {
       const headers = {
         'Content-Type': 'application/json',
+        ...getAuthHeaders(),
         'Authorization': `Bearer ${token}`
       };
 
@@ -691,6 +699,7 @@ export default function AlertDetailScreen({ route, navigation }) {
               setLoading(true);
               const headers = {
                 'Content-Type': 'application/json',
+                ...getAuthHeaders(),
                 'Authorization': `Bearer ${token}`
               };
 
@@ -717,7 +726,7 @@ export default function AlertDetailScreen({ route, navigation }) {
                   text: "OK",
                   onPress: () => {
                     // RF-02: Redirigir al dashboard tras finalizar emergencia
-                    if (rol === 'ADMIN') {
+                    if (isAdminRole) {
                       navigation.navigate('AdminApp', { screen: 'Panel' });
                     } else {
                       fetchDetail();
@@ -804,7 +813,7 @@ export default function AlertDetailScreen({ route, navigation }) {
               <Text style={{ color: '#e11d48', fontSize: 10, fontWeight: '800', marginLeft: 4, letterSpacing: 0.5 }}>IMPRIMIR</Text>
             </TouchableOpacity>
           )}
-          <TouchableOpacity style={styles.iconBtn} onPress={() => navigation.navigate(rol === 'ADMIN' ? 'AdminApp' : 'MainApp', { screen: 'Alertas' })}>
+          <TouchableOpacity style={styles.iconBtn} onPress={() => navigation.navigate(isAdminRole ? 'AdminApp' : 'MainApp', { screen: 'Alertas' })}>
             <MaterialCommunityIcons name="bell" size={22} color="#94a3b8" />
           </TouchableOpacity>
           <TouchableOpacity style={styles.avatarBtn} onPress={() => navigation.navigate('PerfilGlobal')}>
@@ -1025,7 +1034,7 @@ export default function AlertDetailScreen({ route, navigation }) {
             <TouchableOpacity
               style={styles.mapFab}
               onPress={() => {
-                const targetApp = rol === 'ADMIN' ? 'AdminApp' : 'MainApp';
+                const targetApp = isAdminRole ? 'AdminApp' : 'MainApp';
                 navigation.navigate(targetApp, {
                   screen: 'Mapa',
                   params: { alertaId: alerta?.id }
@@ -1046,7 +1055,7 @@ export default function AlertDetailScreen({ route, navigation }) {
           className="no-print"
           style={styles.verEnMapaBtn}
           onPress={() => {
-            const targetApp = rol === 'ADMIN' ? 'AdminApp' : 'MainApp';
+            const targetApp = isAdminRole ? 'AdminApp' : 'MainApp';
             navigation.navigate(targetApp, {
               screen: 'Mapa',
               params: { alertaId: alerta?.id }

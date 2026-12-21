@@ -18,6 +18,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { API_BASE_URL } from '../config/api';
 import { useAuth } from '../context/AuthContext';
 import { useSync } from '../context/SyncContext';
+import TacticalHeaderBar from '../components/TacticalHeaderBar';
 import { styles } from '../styles/ResourcesScreenStyles';
 
 // ── Botones de refuerzo ───────────────────────────────────────────
@@ -30,7 +31,7 @@ const REINFORCEMENTS = [
 
 export default function ResourcesScreen({ navigation }) {
   const insets = useSafeAreaInsets();
-  const { token, user, logout, getAuthHeaders } = useAuth();
+  const { token, user, logout, getAuthHeaders, activeCuartelId, isSuperAdmin } = useAuth();
   const { setOfflineCache, getOfflineCache } = useSync();
   const handleLogout = () => {
     Alert.alert(
@@ -241,7 +242,7 @@ export default function ResourcesScreen({ navigation }) {
     }, 850);
 
     return () => clearInterval(interval);
-  }, []);
+  }, [activeCuartelId]);
 
   const refrescarTodo = async () => {
     setRefrescando(true);
@@ -308,6 +309,13 @@ export default function ResourcesScreen({ navigation }) {
           </TouchableOpacity>
         </View>
       </View>
+
+      {isSuperAdmin && (
+        <TacticalHeaderBar
+          showSync={false}
+          onPressCuarteles={() => navigation?.navigate?.('CuartelesRed')}
+        />
+      )}
 
       <ScrollView
         contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 120 }]}
@@ -764,8 +772,8 @@ export default function ResourcesScreen({ navigation }) {
           <Text style={styles.personalBtnText}>SOLICITAR PERSONAL</Text>
         </TouchableOpacity>
 
-        {/* ── Gestión Administrativa de Recursos (Solo ADMIN) ── */}
-        {user?.rol === 'ADMIN' && (
+        {/* ── Gestión Administrativa de Recursos (ADMIN / SUPERADMIN) ── */}
+        {(user?.rol === 'ADMIN' || user?.rol === 'SUPERADMIN') && (
           <>
             <View style={[styles.sectionHeaderRow, { marginTop: 28, marginBottom: 12 }]}>
               <Text style={styles.sectionTitle}>OPERACIONES DE LOGÍSTICA</Text>

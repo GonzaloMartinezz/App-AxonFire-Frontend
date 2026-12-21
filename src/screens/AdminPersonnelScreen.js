@@ -19,6 +19,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
 import { API_BASE_URL } from '../config/api';
+import TacticalHeaderBar from '../components/TacticalHeaderBar';
 import { styles } from '../styles/AdminPersonnelScreenStyles';
 import {
   DEFAULT_RANGOS,
@@ -105,7 +106,16 @@ const toastStyles = StyleSheet.create({
 
 export default function AdminPersonnelScreen({ navigation }) {
   const insets = useSafeAreaInsets();
-  const { token, user, logout } = useAuth();
+  const {
+    token,
+    user,
+    logout,
+    isSuperAdmin,
+    activeCuartelId,
+    cuarteles,
+    getAuthHeaders,
+  } = useAuth();
+  const cuartelesActivos = (cuarteles || []).filter((c) => c.activo !== false);
 
   const [personnel, setPersonnel] = useState([]);
   const [rangosCatalog, setRangosCatalog] = useState(DEFAULT_RANGOS);
@@ -133,6 +143,7 @@ export default function AdminPersonnelScreen({ navigation }) {
   const [editingPerson, setEditingPerson] = useState(null);
   const [editRango, setEditRango] = useState('');
   const [editRol, setEditRol] = useState('USER');
+  const [editCuartelId, setEditCuartelId] = useState('');
   const [editPassword, setEditPassword] = useState('');
   const [editConfirmPassword, setEditConfirmPassword] = useState('');
   const [showEditPassword, setShowEditPassword] = useState(false);
@@ -162,9 +173,10 @@ export default function AdminPersonnelScreen({ navigation }) {
     try {
       if (isManualRefresh) setRefreshing(true);
       setError(null);
+      const authHeaders = getAuthHeaders();
       const [data, rangosData] = await Promise.all([
-        loadPersonnel(token),
-        loadRangos(token),
+        loadPersonnel(token, authHeaders),
+        loadRangos(token, authHeaders),
       ]);
       setPersonnel(data);
       setRangosCatalog(rangosData);
@@ -174,7 +186,7 @@ export default function AdminPersonnelScreen({ navigation }) {
       setIsLoading(false);
       setRefreshing(false);
     }
-  }, [token]);
+  }, [token, activeCuartelId, getAuthHeaders]);
 
   // Refresh automatically on initial mount and whenever returning from AddFirefighterScreen
   useFocusEffect(
@@ -214,7 +226,7 @@ export default function AdminPersonnelScreen({ navigation }) {
       showToast('No podés desactivar tu propio usuario activo.', 'error');
       return;
     }
-    if (person.usuarioId?.rol === 'ADMIN' && person.usuarioId?.activo !== false) {
+    if ((person.usuarioId?.rol === 'ADMIN' || person.usuarioId?.rol === 'SUPERADMIN') && person.usuarioId?.activo !== false) {
       showToast('No se puede desactivar a un administrador. Cambiá primero su rol si necesitás desactivarlo.', 'error');
       return;
     }
@@ -232,6 +244,7 @@ export default function AdminPersonnelScreen({ navigation }) {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
+          ...getAuthHeaders(),
           Authorization: `Bearer ${token}`,
         },
       });
@@ -260,6 +273,14 @@ export default function AdminPersonnelScreen({ navigation }) {
     setEditingPerson(person);
     setEditRango(resolvePersonRangoId(person));
     setEditRol(person.usuarioId?.rol || 'USER');
+    setEditCuartelId(
+      person.usuarioId?.cuartel?.id ||
+      person.usuarioId?.cuartel_id ||
+      person.cuartel_id ||
+      (activeCuartelId && activeCuartelId !== 'ALL' ? activeCuartelId : user?.cuartel_id) ||
+      cuartelesActivos[0]?.id ||
+      ''
+    );
     setEditPassword('');
     setEditConfirmPassword('');
     setShowEditPassword(false);
@@ -296,12 +317,18 @@ export default function AdminPersonnelScreen({ navigation }) {
 
     const currentRangoId = resolvePersonRangoId(editingPerson);
     const currentRol = editingPerson.usuarioId?.rol || 'USER';
+    const currentCuartelId =
+      editingPerson.usuarioId?.cuartel?.id ||
+      editingPerson.usuarioId?.cuartel_id ||
+      editingPerson.cuartel_id ||
+      '';
     const rangoChanged = Boolean(editRango) && editRango !== currentRangoId;
     const rolChanged = editRol !== currentRol;
+    const cuartelChanged = Boolean(isSuperAdmin && editCuartelId && editCuartelId !== currentCuartelId);
     const passwordChanged = editPassword.length > 0;
 
-    if (!rangoChanged && !rolChanged && !passwordChanged) {
-      setEditError('Realizá al menos un cambio en rango, rol o contraseña.');
+    if (!rangoChanged && !rolChanged && !cuartelChanged && !passwordChanged) {
+      setEditError('Realizá al menos un cambio en rango, rol, cuartel o contraseña.');
       return;
     }
 
@@ -312,12 +339,14 @@ export default function AdminPersonnelScreen({ navigation }) {
       const body = {};
       if (rangoChanged) body.rango = editRango;
       if (rolChanged) body.rol = editRol;
+      if (cuartelChanged) body.cuartel_id = editCuartelId;
       if (passwordChanged) body.password = editPassword;
 
       const res = await fetch(`${API_BASE_URL}/usuarios/${usuarioId}`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
+          ...getAuthHeaders(),
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(body),
@@ -384,6 +413,7 @@ export default function AdminPersonnelScreen({ navigation }) {
           method: 'DELETE',
           headers: {
             'Content-Type': 'application/json',
+            ...getAuthHeaders(),
             Authorization: `Bearer ${token}`,
           },
         });
@@ -395,7 +425,12 @@ export default function AdminPersonnelScreen({ navigation }) {
           data = {};
         }
         if (!res.ok) {
-          if (res.status === 409 && deletingPerson.usuarioId?.activo !== false && deletingPerson.usuarioId?.rol !== 'ADMIN') {
+          if (
+            res.status === 409 &&
+            deletingPerson.usuarioId?.activo !== false &&
+            deletingPerson.usuarioId?.rol !== 'ADMIN' &&
+            deletingPerson.usuarioId?.rol !== 'SUPERADMIN'
+          ) {
             setDeleteSuggestDeactivate(true);
           }
           if (res.status === 404 && !data.error && !data.message) {
@@ -434,9 +469,21 @@ export default function AdminPersonnelScreen({ navigation }) {
     const fullName = `${nombre} ${apellido}`.toLowerCase();
     const username = person.usuarioId?.nombre_usuario?.toLowerCase() || '';
     const rango = person.rangoBombero?.nombre_rol?.toLowerCase() || '';
+    const cuartelText = [
+      person.usuarioId?.cuartel?.codigo,
+      person.usuarioId?.cuartel?.ciudad,
+      person.usuarioId?.cuartel?.nombre,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
     const query = searchQuery.toLowerCase();
 
-    const matchesSearch = fullName.includes(query) || username.includes(query) || rango.includes(query);
+    const matchesSearch =
+      fullName.includes(query) ||
+      username.includes(query) ||
+      rango.includes(query) ||
+      cuartelText.includes(query);
     const matchesRango = selectedRango === 'TODOS LOS RANGOS' || rango === selectedRango.toLowerCase();
 
     return matchesSearch && matchesRango;
@@ -515,6 +562,8 @@ export default function AdminPersonnelScreen({ navigation }) {
           </TouchableOpacity>
         </View>
       </View>
+
+      <TacticalHeaderBar onPressCuarteles={() => navigation?.navigate?.('CuartelesRed')} />
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
@@ -611,7 +660,11 @@ export default function AdminPersonnelScreen({ navigation }) {
               const usuarioId = person.usuarioId?.id || person.usuario_id;
               const isSelf = Boolean(usuarioId && user?.id && String(usuarioId) === String(user.id));
               const userRol = person.usuarioId?.rol || 'USER';
+              const isSuperUser = userRol === 'SUPERADMIN';
               const isAdminUser = userRol === 'ADMIN';
+              const personCuartelCodigo =
+                person.usuarioId?.cuartel?.codigo ||
+                cuarteles.find((c) => c.id === (person.usuarioId?.cuartel_id || person.cuartel_id))?.codigo;
               const rankColor = getRangoColor(person.rangoBombero?.nombre_rol);
               return (
                 <View key={person.id} style={styles.personCard}>
@@ -620,9 +673,9 @@ export default function AdminPersonnelScreen({ navigation }) {
                     <View style={styles.cardHeaderRow}>
                       <View style={styles.avatarContainer}>
                         <MaterialCommunityIcons
-                          name={isAdminUser ? 'shield-account' : 'account'}
+                          name={isSuperUser ? 'shield-star' : isAdminUser ? 'shield-account' : 'account'}
                           size={26}
-                          color={isAdminUser ? '#c084fc' : '#94a3b8'}
+                          color={isSuperUser ? '#f59e0b' : isAdminUser ? '#c084fc' : '#94a3b8'}
                         />
                       </View>
 
@@ -636,13 +689,29 @@ export default function AdminPersonnelScreen({ navigation }) {
                           <View
                             style={[
                               styles.roleBadge,
-                              { backgroundColor: isAdminUser ? 'rgba(192, 132, 252, 0.16)' : 'rgba(56, 189, 248, 0.14)' },
+                              {
+                                backgroundColor: isSuperUser
+                                  ? 'rgba(245, 158, 11, 0.16)'
+                                  : isAdminUser
+                                    ? 'rgba(192, 132, 252, 0.16)'
+                                    : 'rgba(56, 189, 248, 0.14)',
+                              },
                             ]}
                           >
-                            <Text style={[styles.roleText, { color: isAdminUser ? '#c084fc' : '#38bdf8' }]}>
-                              {isAdminUser ? 'ADMIN' : 'BOMBERO'}
+                            <Text
+                              style={[
+                                styles.roleText,
+                                { color: isSuperUser ? '#fbbf24' : isAdminUser ? '#c084fc' : '#38bdf8' },
+                              ]}
+                            >
+                              {isSuperUser ? 'CMD. PROV.' : isAdminUser ? 'ADMIN' : 'BOMBERO'}
                             </Text>
                           </View>
+                          {personCuartelCodigo ? (
+                            <View style={[styles.roleBadge, { backgroundColor: 'rgba(59, 130, 246, 0.14)' }]}>
+                              <Text style={[styles.roleText, { color: '#60a5fa' }]}>{personCuartelCodigo}</Text>
+                            </View>
+                          ) : null}
                           {isSelf && (
                             <View style={[styles.roleBadge, { backgroundColor: 'rgba(16, 185, 129, 0.16)' }]}>
                               <Text style={[styles.roleText, { color: '#34d399' }]}>VOS</Text>
@@ -830,19 +899,55 @@ export default function AdminPersonnelScreen({ navigation }) {
                   })}
                 </View>
 
+                {isSuperAdmin && (
+                  <>
+                    <Text style={styles.modalLabel}>CUARTEL ASIGNADO</Text>
+                    <View style={styles.modalChipsRow}>
+                      {cuartelesActivos.map((c) => {
+                        const isSelected = editCuartelId === c.id;
+                        return (
+                          <TouchableOpacity
+                            key={c.id}
+                            style={[styles.modalChip, isSelected && styles.modalChipSelectedBlue]}
+                            onPress={() => setEditCuartelId(c.id)}
+                            disabled={isSavingEdit}
+                          >
+                            <MaterialCommunityIcons
+                              name="office-building-marker"
+                              size={14}
+                              color={isSelected ? '#fff' : '#94a3b8'}
+                            />
+                            <Text style={[styles.modalChipText, isSelected && styles.modalChipTextSelected]}>
+                              {c.codigo} · {c.ciudad}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </>
+                )}
+
                 <Text style={styles.modalLabel}>ROL EN EL SISTEMA</Text>
                 <View style={styles.modalChipsRow}>
-                  {[
-                    { id: 'USER', label: 'BOMBERO (USER)', icon: 'shield-account' },
-                    { id: 'ADMIN', label: 'ADMINISTRADOR (ADMIN)', icon: 'shield-crown' },
-                  ].map((rolOption) => {
+                  {(isSuperAdmin
+                    ? [
+                        { id: 'USER', label: 'BOMBERO (USER)', icon: 'shield-account' },
+                        { id: 'ADMIN', label: 'ADMIN CUARTEL', icon: 'shield-crown' },
+                        { id: 'SUPERADMIN', label: 'CMD. PROVINCIAL (SUPERADMIN)', icon: 'shield-star' },
+                      ]
+                    : [
+                        { id: 'USER', label: 'BOMBERO (USER)', icon: 'shield-account' },
+                        { id: 'ADMIN', label: 'ADMINISTRADOR (ADMIN)', icon: 'shield-crown' },
+                      ]
+                  ).map((rolOption) => {
                     const isSelected = editRol === rolOption.id;
                     const editingSelf = Boolean(
                       editingPerson?.usuarioId?.id &&
                         user?.id &&
                         String(editingPerson.usuarioId.id) === String(user.id)
                     );
-                    const disabledSelfDemote = editingSelf && rolOption.id !== 'ADMIN';
+                    const currentUserRol = user?.rol || 'ADMIN';
+                    const disabledSelfDemote = editingSelf && rolOption.id !== currentUserRol;
                     return (
                       <TouchableOpacity
                         key={rolOption.id}

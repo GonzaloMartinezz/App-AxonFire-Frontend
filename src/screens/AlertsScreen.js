@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAuth } from '../context/AuthContext';
 import { API_BASE_URL } from '../config/api';
 import { useFocusEffect } from '@react-navigation/native';
+import TacticalHeaderBar from '../components/TacticalHeaderBar';
 import {
   View,
   Text,
@@ -74,9 +75,14 @@ export default function AlertsScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
   const isCurrentlyAdmin = navigation.getState()?.routeNames?.includes('Panel');
 
-  const { token, user, logout } = useAuth();
+  const { token, user, logout, activeCuartelId, cuarteles, getAuthHeaders, isSuperAdmin } = useAuth();
+  const isAdminOrSuper = user?.rol === 'ADMIN' || user?.rol === 'SUPERADMIN';
 
   const handleLogout = () => {
+    if (Platform.OS === 'web') {
+      logout();
+      return;
+    }
     Alert.alert(
       'Cerrar Sesión',
       '¿Estás seguro que deseas cerrar sesión?',
@@ -98,7 +104,7 @@ export default function AlertsScreen({ navigation, route }) {
   useFocusEffect(
     React.useCallback(() => {
       fetchAlerts();
-    }, [token])
+    }, [token, activeCuartelId])
   );
 
   const fetchAlerts = async () => {
@@ -109,7 +115,7 @@ export default function AlertsScreen({ navigation, route }) {
           fecha_desde: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(),
           fecha_hasta: new Date().toISOString()
         },
-        headers: { Authorization: `Bearer ${token}` }
+        headers: getAuthHeaders()
       });
       if (res.data && (res.data.alertas || Array.isArray(res.data))) {
         const list = Array.isArray(res.data.alertas) ? res.data.alertas : Array.isArray(res.data) ? res.data : [];
@@ -120,12 +126,17 @@ export default function AlertsScreen({ navigation, route }) {
           const rawStatus = isLocallyFinalized === 'true' ? 'FINALIZADO' : (a.estadoAlerta?.nombre_estado || a.estadoAlerta?.nombre || a.estado || '');
           const estado = clasificarEstado(rawStatus);
           const prioridad = String(a.prioridad || '').toLowerCase();
+          const cuartelCodigo =
+            a.cuartel?.codigo ||
+            cuarteles.find((c) => c.id === a.cuartel_id)?.codigo ||
+            null;
 
           return {
             id: a.id,
             type: tipo,
             severity: prioridad,
             status: estado,
+            cuartelCodigo,
             address: a.ubicacion || 'Ubicación no especificada',
             timeAgo: new Date(a.fecha_hora).toLocaleDateString(),
             fecha_hora: a.fecha_hora,
@@ -159,7 +170,7 @@ export default function AlertsScreen({ navigation, route }) {
           <Text style={styles.topBarTitle}>AXON FIRE</Text>
         </View>
         <View style={styles.topBarRight}>
-          {user?.rol === 'ADMIN' && (
+          {isAdminOrSuper && (
             <TouchableOpacity
               style={styles.iconBtn}
               onPress={() => setShowMenu(!showMenu)}
@@ -191,7 +202,12 @@ export default function AlertsScreen({ navigation, route }) {
         </View>
       </View>
 
-
+      {isSuperAdmin && (
+        <TacticalHeaderBar
+          showSync={false}
+          onPressCuarteles={() => navigation?.navigate?.('CuartelesRed')}
+        />
+      )}
 
       <ScrollView
         style={styles.scrollView}
@@ -350,6 +366,20 @@ export default function AlertsScreen({ navigation, route }) {
                       <View style={styles.tagRow}>
                         <StatusBadge severity={alert.severity} />
                         <StatusBadge severity={alert.status} type="status" />
+                        {alert.cuartelCodigo ? (
+                          <View
+                            style={{
+                              paddingHorizontal: 6,
+                              paddingVertical: 2,
+                              borderRadius: 4,
+                              backgroundColor: 'rgba(56, 189, 248, 0.16)',
+                            }}
+                          >
+                            <Text style={{ color: '#38bdf8', fontSize: 10, fontWeight: '800' }}>
+                              {alert.cuartelCodigo}
+                            </Text>
+                          </View>
+                        ) : null}
                       </View>
 
                       <Text style={styles.alertType} numberOfLines={1}>{alert.type.toUpperCase()}</Text>

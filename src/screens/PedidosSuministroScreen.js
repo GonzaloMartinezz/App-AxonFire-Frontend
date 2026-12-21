@@ -45,7 +45,7 @@ function tiempoTranscurrido(fechaISO) {
 export default function PedidosSuministroScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
   const alertaIdParam = route?.params?.alerta_id || route?.params?.alertaId || null;
-  const { token, user, logout, getAuthHeaders } = useAuth();
+  const { token, user, logout, activeCuartelId, getAuthHeaders } = useAuth();
   const { executeOfflineSafe } = useSync();
   const handleLogout = () => {
     Alert.alert(
@@ -81,11 +81,13 @@ export default function PedidosSuministroScreen({ navigation, route }) {
     setCargando(true);
     try {
       // 1. Buscar alertas en los últimos 30 días (+24h para evitar desfasaje de reloj/zona horaria)
+      const authHeaders = getAuthHeaders();
       const resAlertas = await axios.get(`${API_BASE_URL}/alerta/rango`, {
         params: {
           fecha_desde: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(),
           fecha_hasta: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
-        }, headers: { Authorization: `Bearer ${token}` }
+        },
+        headers: authHeaders
       });
 
       const data = resAlertas.data;
@@ -100,7 +102,7 @@ export default function PedidosSuministroScreen({ navigation, route }) {
         if (!alertaSeleccionada) {
           try {
             const resAlerta = await axios.get(`${API_BASE_URL}/alerta/${alertaIdParam}`, {
-              headers: { Authorization: `Bearer ${token}` }
+              headers: authHeaders
             });
             if (resAlerta.data && resAlerta.data.estadoAlerta?.nombre_estado !== 'FINALIZADO') {
               alertaSeleccionada = resAlerta.data;
@@ -119,7 +121,7 @@ export default function PedidosSuministroScreen({ navigation, route }) {
 
         // 2. Cargar registros de comunicación de esa alerta
         const resLogs = await axios.get(`${API_BASE_URL}/registros_comunicacion/alerta/${alertaSeleccionada.id}`, {
-          headers: { Authorization: `Bearer ${token}` }
+          headers: authHeaders
         });
         setSolicitudes(Array.isArray(resLogs.data) ? resLogs.data : []);
       } else {
@@ -131,7 +133,7 @@ export default function PedidosSuministroScreen({ navigation, route }) {
     } finally {
       setCargando(false);
     }
-  }, [token, alertaIdParam]);
+  }, [token, alertaIdParam, activeCuartelId, getAuthHeaders]);
 
   useFocusEffect(
     useCallback(() => {

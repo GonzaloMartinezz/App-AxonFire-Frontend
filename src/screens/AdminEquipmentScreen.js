@@ -15,11 +15,23 @@ import { StatusBar } from "expo-status-bar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { API_BASE_URL } from "../config/api";
 import { useAuth } from "../context/AuthContext";
+import TacticalHeaderBar from "../components/TacticalHeaderBar";
 import { styles } from "../styles/AdminEquipmentScreenStyles";
 
 export default function AdminEquipmentScreen({ navigation }) {
   const insets = useSafeAreaInsets();
-  const { user, token } = useAuth();
+  const {
+    user,
+    token,
+    logout,
+    isSuperAdmin,
+    isAllProvincial,
+    activeCuartelId,
+    activeCuartel,
+    cuarteles,
+    getAuthHeaders,
+  } = useAuth();
+  const cuartelesActivos = (cuarteles || []).filter((c) => c.activo !== false);
 
   const [herramientas, setHerramientas] = useState([]);
   const [loadingBase, setLoadingBase] = useState(false);
@@ -30,15 +42,23 @@ export default function AdminEquipmentScreen({ navigation }) {
   const [editingTool, setEditingTool] = useState(null);
   const [formNombre, setFormNombre] = useState('');
   const [formCantidad, setFormCantidad] = useState('');
+  const [formCuartelId, setFormCuartelId] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const isAdmin = user?.rol === 'ADMIN';
+  const isAdmin = user?.rol === 'ADMIN' || user?.rol === 'SUPERADMIN';
+
+  const resolveDefaultCuartelId = () =>
+    (activeCuartelId && activeCuartelId !== 'ALL' ? activeCuartelId : null) ||
+    user?.cuartel_id ||
+    cuartelesActivos[0]?.id ||
+    'cuartel_yb';
 
   const handleAddEquipmentPress = () => {
     if (isAdmin) {
       setEditingTool(null);
       setFormNombre('');
       setFormCantidad('');
+      setFormCuartelId(resolveDefaultCuartelId());
       setFormVisible(true);
     } else {
       Alert.alert(
@@ -70,6 +90,7 @@ export default function AdminEquipmentScreen({ navigation }) {
                 method: 'DELETE',
                 headers: {
                   'Content-Type': 'application/json',
+                  ...getAuthHeaders(),
                   ...(token ? { Authorization: `Bearer ${token}` } : {}),
                 },
               });
@@ -104,21 +125,34 @@ export default function AdminEquipmentScreen({ navigation }) {
       return;
     }
 
+    const isEditing = Boolean(editingTool?.id);
+    const targetCuartelId = formCuartelId || resolveDefaultCuartelId();
+    if (!isEditing && isSuperAdmin && isAllProvincial && !targetCuartelId) {
+      Alert.alert("Error", "Seleccioná el cuartel de destino.");
+      return;
+    }
+
     setSubmitting(true);
     try {
-      const isEditing = Boolean(editingTool?.id);
       const url = isEditing
         ? `${API_BASE_URL}/herramientas/${editingTool.id}`
         : `${API_BASE_URL}/herramientas/`;
+      const headers = {
+        'Content-Type': 'application/json',
+        ...getAuthHeaders(),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      };
+      if (!isEditing && isSuperAdmin && targetCuartelId) {
+        headers['x-cuartel-id'] = targetCuartelId;
+      }
+
       const res = await fetch(url, {
         method: isEditing ? 'PATCH' : 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
+        headers,
         body: JSON.stringify({
           nombre_herramienta: formNombre.trim(),
           cantidad_disponible: qty,
+          ...(!isEditing && isSuperAdmin && targetCuartelId ? { cuartel_id: targetCuartelId } : {}),
         }),
       });
 
@@ -144,7 +178,7 @@ export default function AdminEquipmentScreen({ navigation }) {
 
   useEffect(() => {
     fetchHerramientas();
-  }, []);
+  }, [activeCuartelId]);
 
   const fetchHerramientas = async () => {
     setLoadingBase(true);
@@ -153,6 +187,7 @@ export default function AdminEquipmentScreen({ navigation }) {
       const res = await fetch(`${API_BASE_URL}/herramientas/?t=${Date.now()}`, {
         headers: {
           "Content-Type": "application/json",
+          ...getAuthHeaders(),
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
       });
@@ -176,11 +211,15 @@ export default function AdminEquipmentScreen({ navigation }) {
     qty > 5 ? "ÓPTIMO" : qty > 0 ? "BAJO" : "SIN STOCK";
 
   const confirmLogout = () => {
+    if (Platform.OS === 'web') {
+      logout();
+      return;
+    }
     Alert.alert("Cerrar Sesión", "¿Estás seguro que deseas cerrar sesión?", [
       { text: "Cancelar", style: "cancel" },
       {
         text: "Confirmar",
-        onPress: () => navigation.replace("Login"),
+        onPress: () => logout(),
         style: "destructive",
       },
     ]);
@@ -217,6 +256,8 @@ export default function AdminEquipmentScreen({ navigation }) {
         </View>
       </View>
 
+      <TacticalHeaderBar onPressCuarteles={() => navigation?.navigate?.('CuartelesRed')} />
+
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
@@ -225,7 +266,9 @@ export default function AdminEquipmentScreen({ navigation }) {
         <Text style={styles.subtitle}>MANDO Y CONTROL</Text>
         <Text style={styles.mainTitle}>GESTIÓN DE{"\n"}EQUIPOS</Text>
         <Text style={styles.descText}>
-          Supervisión en tiempo real de los activos críticos del Cuartel de Bomberos Yerba Buena.
+          {isAllProvincial
+            ? "Supervisión consolidada de activos críticos en todos los cuarteles de la provincia."
+            : `Supervisión en tiempo real de los activos críticos${activeCuartel?.nombre ? ` de ${activeCuartel.nombre} (${activeCuartel.codigo})` : ''}.`}
         </Text>
 
         <TouchableOpacity
@@ -238,7 +281,13 @@ export default function AdminEquipmentScreen({ navigation }) {
 
         <View style={styles.baseHeader}>
           <MaterialCommunityIcons name="warehouse" size={20} color="#93c5fd" />
-          <Text style={styles.baseHeaderText}>STOCK DEL CUARTEL</Text>
+          <Text style={styles.baseHeaderText}>
+            {isAllProvincial
+              ? "STOCK PROVINCIAL (TODOS LOS CUARTELES)"
+              : activeCuartel?.codigo
+                ? `STOCK · ${activeCuartel.codigo}`
+                : "STOCK DEL CUARTEL"}
+          </Text>
         </View>
 
         {loadingBase ? (
@@ -310,15 +359,26 @@ export default function AdminEquipmentScreen({ navigation }) {
                       color={stockColor}
                     />
                   </View>
-                  <View
-                    style={[
-                      styles.toolBadge,
-                      { backgroundColor: `${stockColor}20` },
-                    ]}
-                  >
-                    <Text style={[styles.toolBadgeText, { color: stockColor }]}>
-                      {h.cantidad_disponible} UDS
-                    </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    {(h.cuartel?.codigo || h.cuartel_id) && (
+                      <View style={[styles.toolBadge, { backgroundColor: 'rgba(56, 189, 248, 0.16)' }]}>
+                        <Text style={[styles.toolBadgeText, { color: '#38bdf8' }]}>
+                          {h.cuartel?.codigo ||
+                            cuarteles.find((c) => c.id === h.cuartel_id)?.codigo ||
+                            h.cuartel_id}
+                        </Text>
+                      </View>
+                    )}
+                    <View
+                      style={[
+                        styles.toolBadge,
+                        { backgroundColor: `${stockColor}20` },
+                      ]}
+                    >
+                      <Text style={[styles.toolBadgeText, { color: stockColor }]}>
+                        {h.cantidad_disponible} UDS
+                      </Text>
+                    </View>
                   </View>
                 </View>
                 <Text style={styles.toolName}>{h.nombre_herramienta}</Text>
@@ -397,6 +457,37 @@ export default function AdminEquipmentScreen({ navigation }) {
                 ? "Modificá el nombre o la cantidad disponible en el stock del cuartel."
                 : "Completa los campos para registrar un nuevo equipo de respuesta táctica en el cuartel."}
             </Text>
+
+            {!editingTool && isSuperAdmin && isAllProvincial && (
+              <View style={{ marginBottom: 14 }}>
+                <Text style={{ color: '#94a3b8', fontSize: 10, fontWeight: '800', marginBottom: 6, letterSpacing: 1 }}>
+                  CUARTEL DE DESTINO
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {cuartelesActivos.map((c) => {
+                    const selected = formCuartelId === c.id;
+                    return (
+                      <TouchableOpacity
+                        key={c.id}
+                        onPress={() => setFormCuartelId(c.id)}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 7,
+                          borderRadius: 6,
+                          borderWidth: 1,
+                          borderColor: selected ? '#38bdf8' : '#334155',
+                          backgroundColor: selected ? 'rgba(56, 189, 248, 0.16)' : '#1e293b',
+                        }}
+                      >
+                        <Text style={{ color: selected ? '#f8fafc' : '#94a3b8', fontSize: 11, fontWeight: '700' }}>
+                          {c.codigo} · {c.ciudad}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
 
             <Text style={{ color: '#94a3b8', fontSize: 10, fontWeight: '800', marginBottom: 6, letterSpacing: 1 }}>NOMBRE DEL EQUIPO</Text>
             <TextInput

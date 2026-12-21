@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
 import { API_BASE_URL } from '../config/api';
+import TacticalHeaderBar from '../components/TacticalHeaderBar';
 import { styles, dataStyles, actionStyles } from '../styles/ProfileScreenStyles';
 
 // ── Rank mappings ────────────────────────────────────────────────
@@ -40,7 +41,7 @@ function getRangoInfo(rango) {
 
 export default function ProfileScreen({ navigation }) {
   const insets = useSafeAreaInsets();
-  const { logout, user, token } = useAuth();
+  const { logout, user, token, isSuperAdmin, activeCuartel, isAllProvincial, getAuthHeaders } = useAuth();
 
   const [profile, setProfile] = useState(null);
   const [isLoadingProfile, setIsLoadingProfile] = useState(true);
@@ -65,16 +66,15 @@ export default function ProfileScreen({ navigation }) {
       if (isRefresh) setRefreshing(true);
       else setIsLoadingProfile(true);
 
-      const res = await fetch(`${API_BASE_URL}/usuarios/bomberos`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const res = await fetch(`${API_BASE_URL}/auth/perfil`, {
+        headers: {
+          ...getAuthHeaders(),
+          Authorization: `Bearer ${token}`,
+        },
       });
       if (res.ok) {
-        const list = await res.json();
-        // API returns: { id (bombero pk), nombre, apellido, rangoBombero: { nombre_rol }, usuarioId: { id, nombre_usuario } }
-        const me = Array.isArray(list)
-          ? list.find((b) => String(b.usuarioId?.id) === String(user.id))
-          : null;
-        setProfile(me || null);
+        const data = await res.json();
+        setProfile(data || null);
       }
     } catch (e) {
       console.warn('Error fetching profile:', e);
@@ -82,20 +82,35 @@ export default function ProfileScreen({ navigation }) {
       setIsLoadingProfile(false);
       setRefreshing(false);
     }
-  }, [user, token]);
+  }, [user?.id, token, getAuthHeaders]);
 
   useEffect(() => { fetchProfile(); }, [fetchProfile]);
 
   // ── Derived values ─────────────────────────────────────────────
-  const nombre = profile?.nombre || '';
-  const apellido = profile?.apellido || '';
+  const bomberoData = profile?.bombero || (profile?.nombre ? profile : user?.bombero) || null;
+  const nombre = bomberoData?.nombre || '';
+  const apellido = bomberoData?.apellido || '';
   const fullName = nombre && apellido
     ? `${nombre} ${apellido}`
     : nombre || apellido || user?.nombre_usuario || 'USUARIO';
-  const rango = profile?.rango || profile?.rangoBombero?.nombre_rol || '';
+  const rango = bomberoData?.rangoBombero?.nombre_rol || bomberoData?.rango || '';
   const rangoInfo = getRangoInfo(rango);
-  const username = profile?.usuarioId?.nombre_usuario || user?.nombre_usuario || '';
-  const isAdmin = user?.rol === 'ADMIN';
+  const username = profile?.nombre_usuario || bomberoData?.usuarioId?.nombre_usuario || user?.nombre_usuario || '';
+  const isAdmin = user?.rol === 'ADMIN' || user?.rol === 'SUPERADMIN';
+  const roleLabel =
+    user?.rol === 'SUPERADMIN'
+      ? 'COMANDO PROVINCIAL'
+      : user?.rol === 'ADMIN'
+        ? 'ADMINISTRADOR'
+        : 'BOMBERO';
+  const homeCuartel = profile?.cuartel || user?.cuartel;
+  const activeScopeLabel = isAllProvincial
+    ? 'Vista Provincial (Todos)'
+    : activeCuartel?.codigo
+      ? `${activeCuartel.codigo} — ${activeCuartel.ciudad || activeCuartel.nombre}`
+      : homeCuartel
+        ? `${homeCuartel.codigo} — ${homeCuartel.ciudad || homeCuartel.nombre}`
+        : '—';
 
   // ── Logout ─────────────────────────────────────────────────────
   const handleLogout = () => {
@@ -136,7 +151,7 @@ export default function ProfileScreen({ navigation }) {
     try {
       const res = await fetch(`${API_BASE_URL}/usuarios/${user.id}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders(), Authorization: `Bearer ${token}` },
         body: JSON.stringify({ password: editValue }),
       });
 
@@ -189,6 +204,8 @@ export default function ProfileScreen({ navigation }) {
         </View>
       </View>
 
+      {isSuperAdmin && <TacticalHeaderBar showSync={false} />}
+
 
 
       <ScrollView
@@ -230,9 +247,9 @@ export default function ProfileScreen({ navigation }) {
               <View style={[styles.badge, { backgroundColor: rangoInfo.bg }]}>
                 <Text style={[styles.badgeText, { color: rangoInfo.color }]}>{rangoInfo.label}</Text>
               </View>
-              <View style={[styles.badge, { backgroundColor: isAdmin ? '#1a0a2e' : '#0f1e3a' }]}>
-                <Text style={[styles.badgeText, { color: isAdmin ? '#c084fc' : '#38bdf8' }]}>
-                  {isAdmin ? 'ADMINISTRADOR' : 'BOMBERO'}
+              <View style={[styles.badge, { backgroundColor: isSuperAdmin ? 'rgba(245, 158, 11, 0.16)' : isAdmin ? '#1a0a2e' : '#0f1e3a' }]}>
+                <Text style={[styles.badgeText, { color: isSuperAdmin ? '#fbbf24' : isAdmin ? '#c084fc' : '#38bdf8' }]}>
+                  {roleLabel}
                 </Text>
               </View>
             </View>
@@ -266,10 +283,23 @@ export default function ProfileScreen({ navigation }) {
           <DataRow icon="at" label="USUARIO" value={username || '—'} />
           <DataRow icon="star-circle" label="RANGO" value={rangoInfo.label} valueColor={rangoInfo.color} />
           <DataRow
-            icon={isAdmin ? 'shield-crown' : 'shield-account'}
+            icon="office-building-marker"
+            label="CUARTEL DE ORIGEN"
+            value={homeCuartel ? `${homeCuartel.codigo} — ${homeCuartel.ciudad || homeCuartel.nombre}` : '—'}
+          />
+          {isSuperAdmin && (
+            <DataRow
+              icon="radar"
+              label="ALCANCE TÁCTICO"
+              value={activeScopeLabel}
+              valueColor="#38bdf8"
+            />
+          )}
+          <DataRow
+            icon={isSuperAdmin ? 'shield-star' : isAdmin ? 'shield-crown' : 'shield-account'}
             label="ROL EN EL SISTEMA"
-            value={isAdmin ? 'Admin' : 'Bombero'}
-            valueColor={isAdmin ? '#c084fc' : '#38bdf8'}
+            value={isSuperAdmin ? 'Comando Provincial' : isAdmin ? 'Admin' : 'Bombero'}
+            valueColor={isSuperAdmin ? '#fbbf24' : isAdmin ? '#c084fc' : '#38bdf8'}
             noBorder
           />
         </View>

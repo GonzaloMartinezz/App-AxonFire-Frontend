@@ -21,13 +21,14 @@ export function getRangoColor(rango) {
   return '#6ee7b7';
 }
 
-export async function loadPersonnel(token) {
+export async function loadPersonnel(token, customHeaders = {}) {
   let remote = [];
   let serverReached = false;
 
   try {
     const response = await fetch(`${API_BASE_URL}/usuarios/bomberos`, {
       headers: {
+        ...customHeaders,
         Authorization: `Bearer ${token}`,
       },
     });
@@ -81,10 +82,11 @@ export async function loadPersonnel(token) {
   return all;
 }
 
-export async function loadRangos(token) {
+export async function loadRangos(token, customHeaders = {}) {
   try {
     const response = await fetch(`${API_BASE_URL}/usuarios/rangos`, {
       headers: {
+        ...customHeaders,
         Authorization: `Bearer ${token}`,
       },
     });

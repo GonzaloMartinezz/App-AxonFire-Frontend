@@ -21,6 +21,7 @@ import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { useSync } from '../context/SyncContext';
 import { API_BASE_URL } from '../config/api';
+import TacticalHeaderBar from '../components/TacticalHeaderBar';
 import { styles } from '../styles/MantenimientoHidraulicoScreenStyles';
 
 const HYDRAULIC_IDS_STORAGE_KEY = 'custom_hydraulic_tool_ids';
@@ -64,7 +65,7 @@ async function saveStoredHydraulicIds(ids) {
 
 export default function MantenimientoHidraulicoScreen({ navigation, isEmbedded = false }) {
   const insets = useSafeAreaInsets();
-  const { token, logout } = useAuth();
+  const { token, logout, activeCuartelId, getAuthHeaders, isSuperAdmin } = useAuth();
   const { executeOfflineSafe } = useSync();
 
   const [herramientas, setHerramientas] = useState([]);
@@ -112,7 +113,7 @@ export default function MantenimientoHidraulicoScreen({ navigation, isEmbedded =
     try {
       const [res, storedIds] = await Promise.all([
         axios.get(`${API_BASE_URL}/herramientas`, {
-          headers: { Authorization: `Bearer ${token}` },
+          headers: getAuthHeaders(),
         }),
         overrideCustomIds ? Promise.resolve(overrideCustomIds) : getStoredHydraulicIds(),
       ]);
@@ -129,9 +130,10 @@ export default function MantenimientoHidraulicoScreen({ navigation, isEmbedded =
     } finally {
       setCargandoHerramientas(false);
     }
-  }, [token]);
+  }, [token, activeCuartelId, getAuthHeaders]);
 
   useEffect(() => {
+    setHerramientaSeleccionada(null);
     cargarHerramientas();
   }, [cargarHerramientas]);
 
@@ -165,7 +167,7 @@ export default function MantenimientoHidraulicoScreen({ navigation, isEmbedded =
           cantidad_disponible: 1,
         },
         {
-          headers: { Authorization: `Bearer ${token}` },
+          headers: getAuthHeaders(),
         }
       );
 
@@ -218,7 +220,7 @@ export default function MantenimientoHidraulicoScreen({ navigation, isEmbedded =
     setAbmFeedback(null);
     try {
       await axios.delete(`${API_BASE_URL}/herramientas/${id}`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: getAuthHeaders(),
       });
 
       const nextCustomIds = customHydraulicIds.filter((cid) => cid !== String(id));
@@ -316,22 +318,30 @@ export default function MantenimientoHidraulicoScreen({ navigation, isEmbedded =
       <Container style={[styles.container, isEmbedded && { flex: 1, backgroundColor: 'transparent' }]}>
         {!isEmbedded && <StatusBar style="light" />}
         {!isEmbedded && (
-          <View style={[styles.topBar, { paddingTop: insets.top + (Platform.OS === 'android' ? 20 : 10) }]}>
-            <View style={styles.topBarLeft}>
-              <TouchableOpacity onPress={() => navigation?.goBack()} style={styles.backButton}>
-                <MaterialCommunityIcons name="arrow-left" size={20} color="#fff" />
-              </TouchableOpacity>
-              <Text style={styles.topBarTitle}>MANTENIMIENTO HERRAMIENTAS</Text>
+          <>
+            <View style={[styles.topBar, { paddingTop: insets.top + (Platform.OS === 'android' ? 20 : 10) }]}>
+              <View style={styles.topBarLeft}>
+                <TouchableOpacity onPress={() => navigation?.goBack()} style={styles.backButton}>
+                  <MaterialCommunityIcons name="arrow-left" size={20} color="#fff" />
+                </TouchableOpacity>
+                <Text style={styles.topBarTitle}>MANTENIMIENTO HERRAMIENTAS</Text>
+              </View>
+              <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                <TouchableOpacity onPress={() => navigation?.goBack()}>
+                  <MaterialCommunityIcons name="close" size={24} color="#94a3b8" />
+                </TouchableOpacity>
+                <TouchableOpacity onPress={handleLogout}>
+                  <MaterialCommunityIcons name="logout" size={20} color="#e11d48" />
+                </TouchableOpacity>
+              </View>
             </View>
-            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-              <TouchableOpacity onPress={() => navigation?.goBack()}>
-                <MaterialCommunityIcons name="close" size={24} color="#94a3b8" />
-              </TouchableOpacity>
-              <TouchableOpacity onPress={handleLogout}>
-                <MaterialCommunityIcons name="logout" size={20} color="#e11d48" />
-              </TouchableOpacity>
-            </View>
-          </View>
+            {isSuperAdmin && (
+              <TacticalHeaderBar
+                showSync={false}
+                onPressCuarteles={() => navigation?.navigate?.('CuartelesRed')}
+              />
+            )}
+          </>
         )}
 
         <KeyboardAvoidingView

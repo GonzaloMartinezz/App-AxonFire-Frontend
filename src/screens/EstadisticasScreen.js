@@ -22,6 +22,7 @@ import axios from 'axios';
 
 import { useAuth } from '../context/AuthContext';
 import { API_BASE_URL } from '../config/api';
+import TacticalHeaderBar from '../components/TacticalHeaderBar';
 import { styles } from '../styles/EstadisticasScreenStyles';
 
 const { width } = Dimensions.get('window');
@@ -231,8 +232,12 @@ function getTipoIcon(tipo) {
 
 export default function EstadisticasScreen({ navigation }) {
   const insets = useSafeAreaInsets();
-  const { token, logout } = useAuth();
+  const { token, logout, isSuperAdmin, activeCuartelId, getAuthHeaders } = useAuth();
   const handleLogout = () => {
+    if (Platform.OS === 'web') {
+      logout();
+      return;
+    }
     Alert.alert(
       "Cerrar Sesión",
       "¿Estás seguro que deseas cerrar sesión?",
@@ -261,10 +266,7 @@ export default function EstadisticasScreen({ navigation }) {
     if (!token) return;
     setLoading(true);
     try {
-      const headers = {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      };
+      const headers = getAuthHeaders();
 
       // Calculate monthly bounds
       const desde = new Date(selectedAnio, selectedMes, 1).toISOString();
@@ -336,7 +338,7 @@ export default function EstadisticasScreen({ navigation }) {
     } finally {
       setLoading(false);
     }
-  }, [selectedMes, selectedAnio, token]);
+  }, [selectedMes, selectedAnio, token, activeCuartelId, getAuthHeaders]);
 
   useEffect(() => {
     loadData();
@@ -485,6 +487,13 @@ export default function EstadisticasScreen({ navigation }) {
           </TouchableOpacity>
         </View>
       </View>
+
+      {isSuperAdmin && (
+        <TacticalHeaderBar
+          showSync={false}
+          onPressCuarteles={() => navigation?.navigate?.('CuartelesRed')}
+        />
+      )}
 
       <ScrollView style={styles.scrollView} contentContainerStyle={styles.contentScroll} showsVerticalScrollIndicator={false}>
         {/* Filters bar */}

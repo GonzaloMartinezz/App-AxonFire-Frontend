@@ -20,6 +20,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { API_BASE_URL } from '../config/api';
 import { useAuth } from '../context/AuthContext';
 import LocationPicker from '../components/LocationPicker';
+import TacticalHeaderBar from '../components/TacticalHeaderBar';
 import { styles } from '../styles/GestionPoisScreenStyles';
 
 // ── Category helpers ─────────────────────────────────────────────────────────
@@ -185,8 +186,12 @@ const toastStyles = StyleSheet.create({
 // ── Main Screen ──────────────────────────────────────────────────────────────
 export default function GestionPoisScreen({ navigation }) {
   const insets = useSafeAreaInsets();
-  const { token, logout } = useAuth();
+  const { token, logout, isSuperAdmin, activeCuartelId, getAuthHeaders } = useAuth();
   const handleLogout = () => {
+    if (Platform.OS === 'web') {
+      logout();
+      return;
+    }
     Alert.alert(
       "Cerrar Sesión",
       "¿Estás seguro que deseas cerrar sesión?",
@@ -237,8 +242,9 @@ export default function GestionPoisScreen({ navigation }) {
 
   const authHeaders = useCallback(() => ({
     'Content-Type': 'application/json',
+    ...getAuthHeaders(),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  }), [token]);
+  }), [token, activeCuartelId, getAuthHeaders]);
 
   // ── Fetch POIs ───────────────────────────────────────────────
   const fetchPois = useCallback(async (isRefresh = false) => {
@@ -463,6 +469,13 @@ export default function GestionPoisScreen({ navigation }) {
           </TouchableOpacity>
         </View>
       </View>
+
+      {isSuperAdmin && (
+        <TacticalHeaderBar
+          showSync={false}
+          onPressCuarteles={() => navigation?.navigate?.('CuartelesRed')}
+        />
+      )}
 
       <ScrollView
         style={{ flex: 1 }}

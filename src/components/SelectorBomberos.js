@@ -49,8 +49,10 @@ import {
 } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { API_BASE_URL } from '../config/api';
+import { useAuth } from '../context/AuthContext';
 
 export default function SelectorBomberos({ token, seleccionados = [], onChange, maxSeleccion }) {
+  const { activeCuartelId, getAuthHeaders } = useAuth();
   const [modalVisible, setModalVisible] = useState(false);
   const [bomberos, setBomberos]         = useState([]);
   const [filtrado, setFiltrado]         = useState([]);
@@ -61,8 +63,15 @@ export default function SelectorBomberos({ token, seleccionados = [], onChange, 
 
   const headers = {
     'Content-Type': 'application/json',
+    ...getAuthHeaders(),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
+
+  useEffect(() => {
+    yaCargoRef.current = false;
+    setBomberos([]);
+    setFiltrado([]);
+  }, [activeCuartelId]);
 
   // ── Cargar bomberos del backend ───────────────────────────────────────────
 

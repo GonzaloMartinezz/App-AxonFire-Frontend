@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from '@react-navigation/native';
 import {
@@ -19,6 +19,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
 import { API_BASE_URL } from '../config/api';
+import TacticalHeaderBar from '../components/TacticalHeaderBar';
 import { styles } from '../styles/AddFirefighterScreenStyles';
 import {
   DEFAULT_RANGOS,
@@ -66,10 +67,19 @@ const DropdownField = ({ label, value, onSelect }) => (
 );
 
 export default function AddFirefighterScreen({ navigation }) {
+  const insets = useSafeAreaInsets();
+  const { token, logout, isSuperAdmin, user, activeCuartelId, cuarteles, getAuthHeaders } = useAuth();
+  const cuartelesActivos = (cuarteles || []).filter((c) => c.activo !== false);
+  const resolvedDefaultCuartelId =
+    activeCuartelId && activeCuartelId !== 'ALL'
+      ? activeCuartelId
+      : user?.cuartel_id || cuartelesActivos[0]?.id || 'cuartel_yb';
+
   const [formData, setFormData] = useState({
     nombre_usuario: '',
     password: '',
     rol: 'USER',
+    cuartel_id: resolvedDefaultCuartelId,
     bombero: {
       nombre: '',
       apellido: '',
@@ -80,12 +90,19 @@ export default function AddFirefighterScreen({ navigation }) {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [showRangoPicker, setShowRangoPicker] = useState(false);
+  const [showCuartelPicker, setShowCuartelPicker] = useState(false);
   const [firefighters, setFirefighters] = useState([]);
   const [isFetchingList, setIsFetchingList] = useState(true);
   const [fetchError, setFetchError] = useState(null);
   const [feedback, setFeedback] = useState(null);
-  const insets = useSafeAreaInsets();
-  const { token, logout } = useAuth();
+
+  useEffect(() => {
+    if (activeCuartelId && activeCuartelId !== 'ALL') {
+      setFormData((prev) => ({ ...prev, cuartel_id: activeCuartelId }));
+    } else if (!formData.cuartel_id && cuartelesActivos[0]?.id) {
+      setFormData((prev) => ({ ...prev, cuartel_id: cuartelesActivos[0].id }));
+    }
+  }, [activeCuartelId, cuartelesActivos.length]);
 
   const handleLogout = () => {
     if (Platform.OS === 'web') {
@@ -106,7 +123,11 @@ export default function AddFirefighterScreen({ navigation }) {
     setIsFetchingList(true);
     setFetchError(null);
     try {
-      const [data, rangos] = await Promise.all([loadPersonnel(token), loadRangos(token)]);
+      const authHeaders = getAuthHeaders();
+      const [data, rangos] = await Promise.all([
+        loadPersonnel(token, authHeaders),
+        loadRangos(token, authHeaders),
+      ]);
       setFirefighters(data);
       setRangosDisponibles(rangos);
     } catch (error) {
@@ -114,7 +135,7 @@ export default function AddFirefighterScreen({ navigation }) {
     } finally {
       setIsFetchingList(false);
     }
-  }, [token]);
+  }, [token, activeCuartelId, getAuthHeaders]);
 
   useFocusEffect(
     useCallback(() => {
@@ -138,13 +159,21 @@ export default function AddFirefighterScreen({ navigation }) {
   };
 
   const submitFirefighterData = async () => {
-    const { nombre_usuario, password, rol, bombero } = formData;
+    const { nombre_usuario, password, rol, cuartel_id, bombero } = formData;
     const trimmedUser = nombre_usuario.trim();
     const trimmedNombre = bombero.nombre.trim();
     const trimmedApellido = bombero.apellido.trim();
+    const targetCuartelId =
+      cuartel_id ||
+      (activeCuartelId && activeCuartelId !== 'ALL' ? activeCuartelId : user?.cuartel_id) ||
+      cuartelesActivos[0]?.id;
 
     if (!trimmedUser || !password || !trimmedNombre || !trimmedApellido || !bombero.rango) {
       notifyFeedback('error', 'Por favor completa todos los campos operativos.');
+      return;
+    }
+    if (isSuperAdmin && !targetCuartelId) {
+      notifyFeedback('error', 'Seleccioná el cuartel asignado.');
       return;
     }
 
@@ -159,12 +188,14 @@ export default function AddFirefighterScreen({ navigation }) {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            ...getAuthHeaders(),
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({
             nombre_usuario: trimmedUser,
             password,
             rol: rol || 'USER',
+            ...(isSuperAdmin && targetCuartelId ? { cuartel_id: targetCuartelId } : {}),
             bombero: {
               nombre: trimmedNombre,
               apellido: trimmedApellido,
@@ -200,6 +231,7 @@ export default function AddFirefighterScreen({ navigation }) {
           usuarioId: {
             nombre_usuario: trimmedUser,
             rol: rol || 'USER',
+            cuartel_id: targetCuartelId || user?.cuartel_id,
           },
           rangoBombero: {
             nombre_rol: selectedRankObj?.nombre_rol || bombero.rango,
@@ -220,8 +252,10 @@ export default function AddFirefighterScreen({ navigation }) {
         nombre_usuario: '',
         password: '',
         rol: 'USER',
+        cuartel_id: resolvedDefaultCuartelId,
         bombero: { nombre: '', apellido: '', rango: '' },
       });
+      setShowCuartelPicker(false);
       await fetchFirefighters();
     } catch (error) {
       notifyFeedback('error', error.message || 'No se pudo registrar el personal.');
@@ -230,31 +264,41 @@ export default function AddFirefighterScreen({ navigation }) {
     }
   };
 
-  const renderFirefighterItem = ({ item }) => (
-    <View style={styles.firefighterCard}>
-      <View style={[styles.cardLeftBorder, { backgroundColor: getRangoColor(item.rangoBombero?.nombre_rol) }]} />
-      <View style={styles.avatarPlaceholder}>
-        <MaterialCommunityIcons name="account" size={24} color="#94a3b8" />
-      </View>
-      <View style={styles.firefighterDetails}>
-        <View style={styles.nameRow}>
-          <Text style={styles.firefighterName}>
-            {item.nombre} {item.apellido}
-          </Text>
+  const renderFirefighterItem = ({ item }) => {
+    const personCuartelCodigo =
+      item.usuarioId?.cuartel?.codigo ||
+      cuarteles.find((c) => c.id === (item.usuarioId?.cuartel_id || item.cuartel_id))?.codigo;
+    return (
+      <View style={styles.firefighterCard}>
+        <View style={[styles.cardLeftBorder, { backgroundColor: getRangoColor(item.rangoBombero?.nombre_rol) }]} />
+        <View style={styles.avatarPlaceholder}>
+          <MaterialCommunityIcons name="account" size={24} color="#94a3b8" />
         </View>
-        <View style={styles.infoRow}>
-          <View style={[styles.rankBadge, { backgroundColor: getRangoColor(item.rangoBombero?.nombre_rol) + '30' }]}>
-            <Text style={[styles.rankText, { color: getRangoColor(item.rangoBombero?.nombre_rol) }]}>
-              {item.rangoBombero?.nombre_rol || 'SIN RANGO'}
+        <View style={styles.firefighterDetails}>
+          <View style={styles.nameRow}>
+            <Text style={styles.firefighterName}>
+              {item.nombre} {item.apellido}
             </Text>
           </View>
-          {item.usuarioId?.nombre_usuario ? (
-            <Text style={styles.usernameText}>@{item.usuarioId.nombre_usuario}</Text>
-          ) : null}
+          <View style={styles.infoRow}>
+            <View style={[styles.rankBadge, { backgroundColor: getRangoColor(item.rangoBombero?.nombre_rol) + '30' }]}>
+              <Text style={[styles.rankText, { color: getRangoColor(item.rangoBombero?.nombre_rol) }]}>
+                {item.rangoBombero?.nombre_rol || 'SIN RANGO'}
+              </Text>
+            </View>
+            {personCuartelCodigo ? (
+              <View style={[styles.rankBadge, { backgroundColor: 'rgba(56, 189, 248, 0.16)' }]}>
+                <Text style={[styles.rankText, { color: '#38bdf8' }]}>{personCuartelCodigo}</Text>
+              </View>
+            ) : null}
+            {item.usuarioId?.nombre_usuario ? (
+              <Text style={styles.usernameText}>@{item.usuarioId.nombre_usuario}</Text>
+            ) : null}
+          </View>
         </View>
       </View>
-    </View>
-  );
+    );
+  };
 
   return (
     <View style={styles.container}>
@@ -276,6 +320,8 @@ export default function AddFirefighterScreen({ navigation }) {
           </TouchableOpacity>
         </View>
       </View>
+
+      <TacticalHeaderBar onPressCuarteles={() => navigation?.navigate?.('CuartelesRed')} />
 
       <SafeAreaView style={{ flex: 1 }}>
         <KeyboardAvoidingView
@@ -355,12 +401,51 @@ export default function AddFirefighterScreen({ navigation }) {
                 </View>
               )}
 
+              {isSuperAdmin && (
+                <>
+                  <DropdownField
+                    label="CUARTEL ASIGNADO"
+                    value={(() => {
+                      const c = cuartelesActivos.find((item) => item.id === formData.cuartel_id);
+                      return c ? `${c.codigo} · ${c.ciudad}` : '';
+                    })()}
+                    onSelect={() => setShowCuartelPicker(!showCuartelPicker)}
+                  />
+
+                  {showCuartelPicker && (
+                    <View style={styles.pickerContainer}>
+                      {cuartelesActivos.map((c) => (
+                        <TouchableOpacity
+                          key={c.id}
+                          style={styles.pickerOption}
+                          onPress={() => {
+                            updateForm('cuartel_id', c.id);
+                            setShowCuartelPicker(false);
+                          }}
+                        >
+                          <Text style={styles.pickerOptionText}>
+                            {c.codigo} — {c.ciudad} ({c.nombre})
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  )}
+                </>
+              )}
+
               <Text style={styles.label}>ROL EN EL SISTEMA</Text>
               <View style={styles.rolRow}>
-                {[
-                  { id: 'USER', label: 'BOMBERO' },
-                  { id: 'ADMIN', label: 'ADMINISTRADOR' },
-                ].map((rolItem) => {
+                {(isSuperAdmin
+                  ? [
+                      { id: 'USER', label: 'BOMBERO' },
+                      { id: 'ADMIN', label: 'ADMIN' },
+                      { id: 'SUPERADMIN', label: 'SUPERADMIN' },
+                    ]
+                  : [
+                      { id: 'USER', label: 'BOMBERO' },
+                      { id: 'ADMIN', label: 'ADMINISTRADOR' },
+                    ]
+                ).map((rolItem) => {
                   const selected = formData.rol === rolItem.id;
                   return (
                     <TouchableOpacity

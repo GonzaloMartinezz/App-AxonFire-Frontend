@@ -301,7 +301,7 @@ const inputStyles = StyleSheet.create({
 export default function EmergencyScreen({ route, navigation }) {
   // Parámetros de navegación y contexto de autenticación unificados
   const alertaId = route?.params?.alerta_id ?? null;
-  const { user, token: userToken, logout, getAuthHeaders } = useAuth();
+  const { user, token: userToken, logout, activeCuartelId, getAuthHeaders } = useAuth();
   const handleLogout = () => {
     Alert.alert(
       'Cerrar Sesión',
@@ -515,8 +515,7 @@ export default function EmergencyScreen({ route, navigation }) {
 
     setLoadingAlerta(true);
     try {
-      const headers = { 'Content-Type': 'application/json' };
-      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const headers = getAuthHeaders();
 
       // 1. Obtener listado de bomberos reales del sistema para mapeo de nombres robusto
       let bomberosReal = [];
@@ -727,7 +726,7 @@ export default function EmergencyScreen({ route, navigation }) {
     } finally {
       setLoadingAlerta(false);
     }
-  }, [resolvedAlertaId, alertaId, token, usuarioId]);
+  }, [resolvedAlertaId, alertaId, token, usuarioId, activeCuartelId, getAuthHeaders]);
 
   useFocusEffect(
     useCallback(() => {
@@ -1288,7 +1287,7 @@ export default function EmergencyScreen({ route, navigation }) {
               </TouchableOpacity>
 
               {/* RF-04: Accesos rápidos operativos para bomberos */}
-              {user?.rol !== 'ADMIN' && (
+              {user?.rol !== 'ADMIN' && user?.rol !== 'SUPERADMIN' && (
                 <View style={quickStyles.container}>
                   <Text style={quickStyles.sectionTitle}>ACCESOS RÁPIDOS</Text>
                   

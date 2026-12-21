@@ -20,6 +20,7 @@ import { API_BASE_URL } from "../config/api";
 import { useAuth } from "../context/AuthContext";
 import { useSync } from "../context/SyncContext";
 import { useNotifications } from "../context/NotificationContext";
+import TacticalHeaderBar from "../components/TacticalHeaderBar";
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -54,10 +55,23 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
 
   const camionNombre = route?.params?.camionNombre || "Móvil";
-  const { user, token: userToken, logout } = useAuth();
+  const {
+    user,
+    token: userToken,
+    logout,
+    isSuperAdmin,
+    isAllProvincial,
+    activeCuartelId,
+    cuarteles,
+    getAuthHeaders,
+  } = useAuth();
   const { executeOfflineSafe } = useSync();
   const token = userToken ?? user?.token ?? "";
   const handleLogout = () => {
+    if (Platform.OS === "web") {
+      logout();
+      return;
+    }
     Alert.alert(
       "Cerrar Sesión",
       "¿Estás seguro que deseas cerrar sesión?",
@@ -75,6 +89,7 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
 
   const headers = {
     "Content-Type": "application/json",
+    ...getAuthHeaders(),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 
@@ -315,8 +330,12 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
   }
 
   useEffect(() => {
+    setBolsoActivo(null);
+    setHerramientas([]);
+    setEstadoItems({});
+    setObservaciones({});
     cargarBolsos();
-  }, []);
+  }, [activeCuartelId]);
 
   // ── Marcar items ──────────────────────────────────────────────────────────────
 
@@ -496,6 +515,13 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
         </View>
       </View>
 
+      {isSuperAdmin && (
+        <TacticalHeaderBar
+          showSync={false}
+          onPressCuarteles={() => navigation?.navigate?.("CuartelesRed")}
+        />
+      )}
+
       <ScrollView
         contentContainerStyle={[styles.scrollContent, { paddingBottom: 140 }]}
         showsVerticalScrollIndicator={false}
@@ -535,6 +561,13 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
                 <TouchableOpacity
                   style={styles.btnAgregarBolso}
                   onPress={() => {
+                    if (isSuperAdmin && isAllProvincial) {
+                      Alert.alert(
+                        "Seleccioná un cuartel",
+                        "En Vista Provincial (Todos), cambiá el cuartel activo arriba para crear un bolso."
+                      );
+                      return;
+                    }
                     setEditingBolso(null);
                     setNuevoNombreBolso("");
                     setModalVisible(true);
@@ -593,6 +626,18 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
                               {bolso.nombre_bolso?.toUpperCase()}
                             </Text>
                             <View style={styles.estadoBolsoAdminRow}>
+                              {(bolso.cuartel?.codigo || bolso.cuartel_id) && (
+                                <Text
+                                  style={[
+                                    styles.estadoBolsoAdminText,
+                                    { color: "#38bdf8", marginRight: 6 },
+                                  ]}
+                                >
+                                  {bolso.cuartel?.codigo ||
+                                    cuarteles.find((c) => c.id === bolso.cuartel_id)?.codigo ||
+                                    bolso.cuartel_id}
+                                </Text>
+                              )}
                               <View
                                 style={[
                                   styles.estadoPunto,
@@ -790,6 +835,20 @@ export default function ChecklistBolsosScreen({ navigation, route }) {
                         <Text style={styles.nombreBolso} numberOfLines={2}>
                           {bolso.nombre_bolso?.toUpperCase()}
                         </Text>
+                        {(bolso.cuartel?.codigo || bolso.cuartel_id) && (
+                          <Text
+                            style={{
+                              color: "#38bdf8",
+                              fontSize: 10,
+                              fontWeight: "800",
+                              marginBottom: 4,
+                            }}
+                          >
+                            {bolso.cuartel?.codigo ||
+                              cuarteles.find((c) => c.id === bolso.cuartel_id)?.codigo ||
+                              bolso.cuartel_id}
+                          </Text>
+                        )}
                         <View style={styles.estadoBolsoRow}>
                           <View style={styles.puntoverde} />
                           <Text style={styles.estadoBolsoText}>ACTIVO</Text>

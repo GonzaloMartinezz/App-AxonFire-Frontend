@@ -24,6 +24,7 @@ import axios from 'axios';
 
 import { useAuth } from '../context/AuthContext';
 import { API_BASE_URL } from '../config/api';
+import TacticalHeaderBar from '../components/TacticalHeaderBar';
 import { styles } from '../styles/ReportsScreenStyles';
 
 const { width } = Dimensions.get('window');
@@ -58,7 +59,7 @@ function parseDateLocal(dateInput) {
 
 export default function ReportsScreen({ navigation }) {
   const insets = useSafeAreaInsets();
-  const { user, token, logout } = useAuth();
+  const { user, token, logout, isSuperAdmin, activeCuartelId, cuarteles, getAuthHeaders } = useAuth();
   const handleLogout = () => {
     Alert.alert(
       "Cerrar Sesión",
@@ -84,9 +85,7 @@ export default function ReportsScreen({ navigation }) {
     setGeneratingPdfId(alerta.id);
     const win = typeof window !== 'undefined' ? window.open('', '_blank') : null;
     try {
-      const headers = {
-        'Authorization': `Bearer ${token}`
-      };
+      const headers = getAuthHeaders();
       const response = await axios.get(`${API_BASE_URL}/informes/${alerta.id}/pdf`, {
         headers,
         responseType: 'blob',
@@ -141,10 +140,7 @@ export default function ReportsScreen({ navigation }) {
     if (!token) return;
     setLoading(true);
     try {
-      const headers = {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`
-      };
+      const headers = getAuthHeaders();
 
       // 1. Obtener límites mensuales
       const desde = new Date(selectedAnio, selectedMes, 1).toISOString();
@@ -200,7 +196,7 @@ export default function ReportsScreen({ navigation }) {
     } finally {
       setLoading(false);
     }
-  }, [selectedMes, selectedAnio, token]);
+  }, [selectedMes, selectedAnio, token, activeCuartelId, getAuthHeaders]);
 
   useFocusEffect(
     useCallback(() => {
@@ -213,9 +209,7 @@ export default function ReportsScreen({ navigation }) {
   const generateLegalReportPDF = async (alerta) => {
     setGeneratingPdfId(alerta.id);
     try {
-      const headers = {
-        'Authorization': `Bearer ${token}`
-      };
+      const headers = getAuthHeaders();
       const fileUri = FileSystem.documentDirectory + `informe_${alerta.id}.pdf`;
       const downloadPromise = FileSystem.downloadAsync(
         `${API_BASE_URL}/informes/${alerta.id}/pdf`,
@@ -275,6 +269,13 @@ export default function ReportsScreen({ navigation }) {
           <MaterialCommunityIcons name="logout" size={20} color="#e11d48" />
         </TouchableOpacity>
       </View>
+
+      {isSuperAdmin && (
+        <TacticalHeaderBar
+          showSync={false}
+          onPressCuarteles={() => navigation?.navigate?.('CuartelesRed')}
+        />
+      )}
 
       <ScrollView
         style={styles.scrollView}
@@ -338,8 +339,19 @@ export default function ReportsScreen({ navigation }) {
               >
                 <View style={styles.cardHeader}>
                   <Text style={styles.cardId}>SINIESTRO #{item.id.slice(0, 8).toUpperCase()}</Text>
-                  <View style={styles.statusBadge}>
-                    <Text style={styles.statusText}>FINALIZADO</Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    {(item.cuartel?.codigo || item.cuartel_id) && (
+                      <View style={[styles.statusBadge, { backgroundColor: 'rgba(56, 189, 248, 0.16)' }]}>
+                        <Text style={[styles.statusText, { color: '#38bdf8' }]}>
+                          {item.cuartel?.codigo ||
+                            cuarteles.find((c) => c.id === item.cuartel_id)?.codigo ||
+                            item.cuartel_id}
+                        </Text>
+                      </View>
+                    )}
+                    <View style={styles.statusBadge}>
+                      <Text style={styles.statusText}>FINALIZADO</Text>
+                    </View>
                   </View>
                 </View>
 

@@ -16,19 +16,35 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { API_BASE_URL } from '../config/api';
 import { useAuth } from '../context/AuthContext';
+import TacticalHeaderBar from '../components/TacticalHeaderBar';
 import { styles } from '../styles/GestionMovilesScreenStyles';
 import ToolStockPicker from '../components/ToolStockPicker';
 
 export default function GestionMovilesScreen({ navigation }) {
   const insets = useSafeAreaInsets();
-  const { token, logout } = useAuth();
+  const {
+    user,
+    token,
+    logout,
+    isSuperAdmin,
+    isAllProvincial,
+    activeCuartelId,
+    cuarteles,
+    getAuthHeaders,
+  } = useAuth();
+  const cuartelesActivos = (cuarteles || []).filter((c) => c.activo !== false);
 
   const authHeaders = {
     'Content-Type': 'application/json',
+    ...getAuthHeaders(),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 
   const handleLogout = () => {
+    if (Platform.OS === 'web') {
+      logout();
+      return;
+    }
     Alert.alert(
       'Cerrar Sesión',
       '¿Estás seguro que deseas cerrar sesión?',
@@ -53,6 +69,7 @@ export default function GestionMovilesScreen({ navigation }) {
   const [selectedSectorId, setSelectedSectorId] = useState(null);
   const [selectedInventarioId, setSelectedInventarioId] = useState(null);
   const [selectedToolId, setSelectedToolId] = useState(null);
+  const [selectedCuartelId, setSelectedCuartelId] = useState('');
   const [editingToolName, setEditingToolName] = useState('');
 
   // Stock del cuartel para asignar herramientas reales
@@ -62,14 +79,23 @@ export default function GestionMovilesScreen({ navigation }) {
   // Format: { [camionId]: [ { id, nombre_sector, herramientas: [...] } ] }
   const [movilesInventory, setMovilesInventory] = useState({});
 
+  const resolveDefaultCuartelId = () =>
+    (activeCuartelId && activeCuartelId !== 'ALL' ? activeCuartelId : null) ||
+    user?.cuartel_id ||
+    cuartelesActivos[0]?.id ||
+    'cuartel_yb';
+
   useEffect(() => {
+    setExpandedId(null);
+    setMovilesInventory({});
     fetchMoviles();
-  }, []);
+    fetchHerramientasStock();
+  }, [activeCuartelId]);
 
   useFocusEffect(
     useCallback(() => {
       fetchHerramientasStock();
-    }, [token])
+    }, [token, activeCuartelId])
   );
 
   const fetchMoviles = async () => {
@@ -329,10 +355,22 @@ export default function GestionMovilesScreen({ navigation }) {
     setSubmitting(true);
     try {
       if (modalType === 'NUEVO_MOVIL') {
+        const targetCuartelId = selectedCuartelId || resolveDefaultCuartelId();
+        if (isSuperAdmin && isAllProvincial && !targetCuartelId) {
+          Alert.alert('Error', 'Seleccioná el cuartel de destino.');
+          return;
+        }
+        const headersPost = { ...authHeaders };
+        if (isSuperAdmin && targetCuartelId) {
+          headersPost['x-cuartel-id'] = targetCuartelId;
+        }
         const res = await fetch(`${API_BASE_URL}/camiones`, {
           method: 'POST',
-          headers: authHeaders,
-          body: JSON.stringify({ nombre_camion: inputValue.trim() }),
+          headers: headersPost,
+          body: JSON.stringify({
+            nombre_camion: inputValue.trim(),
+            ...(isSuperAdmin && targetCuartelId ? { cuartel_id: targetCuartelId } : {}),
+          }),
         });
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
@@ -433,6 +471,7 @@ export default function GestionMovilesScreen({ navigation }) {
     setSelectedSectorId(options.sectorId || null);
     setSelectedInventarioId(options.inventarioId || null);
     setSelectedToolId(options.herramientaId || null);
+    setSelectedCuartelId(options.cuartelId || resolveDefaultCuartelId());
     setEditingToolName(options.toolName || '');
     setInputValue(options.initialName || '');
     setQuantityValue(options.initialQty !== undefined ? String(options.initialQty) : '1');
@@ -504,6 +543,11 @@ export default function GestionMovilesScreen({ navigation }) {
 
     const isPickerModal =
       modalType === 'NUEVA_HERRAMIENTA' || modalType === 'EDITAR_CANTIDAD_HERRAMIENTA';
+    const activeMovil = moviles.find((m) => m.id === selectedMovilId);
+    const availableToolsForMovil =
+      activeMovil?.cuartel_id
+        ? herramientasStock.filter((t) => !t.cuartel_id || t.cuartel_id === activeMovil.cuartel_id)
+        : herramientasStock;
 
     return (
       <View style={styles.modalCenteredView}>
@@ -513,9 +557,40 @@ export default function GestionMovilesScreen({ navigation }) {
             <Text style={styles.modalTitle}>{modalMeta.title}</Text>
           </View>
 
+          {modalType === 'NUEVO_MOVIL' && isSuperAdmin && isAllProvincial && (
+            <View style={{ marginBottom: 12 }}>
+              <Text style={{ color: '#94a3b8', fontSize: 10, fontWeight: '800', marginBottom: 6, letterSpacing: 1 }}>
+                CUARTEL DE DESTINO
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {cuartelesActivos.map((c) => {
+                  const selected = selectedCuartelId === c.id;
+                  return (
+                    <TouchableOpacity
+                      key={c.id}
+                      onPress={() => setSelectedCuartelId(c.id)}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 7,
+                        borderRadius: 6,
+                        borderWidth: 1,
+                        borderColor: selected ? '#38bdf8' : '#334155',
+                        backgroundColor: selected ? 'rgba(56, 189, 248, 0.16)' : '#1e293b',
+                      }}
+                    >
+                      <Text style={{ color: selected ? '#f8fafc' : '#94a3b8', fontSize: 11, fontWeight: '700' }}>
+                        {c.codigo} · {c.ciudad}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+
           {isPickerModal ? (
             <ToolStockPicker
-              tools={herramientasStock}
+              tools={availableToolsForMovil}
               selectedToolId={selectedToolId}
               onSelectTool={setSelectedToolId}
               quantity={quantityValue}
@@ -576,6 +651,8 @@ export default function GestionMovilesScreen({ navigation }) {
         </TouchableOpacity>
       </View>
 
+      <TacticalHeaderBar onPressCuarteles={() => navigation?.navigate?.('CuartelesRed')} />
+
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         <Text style={styles.subtitle}>SISTEMA INTEGRAL</Text>
         <Text style={styles.mainTitle}>CONTROL DE{'\n'}MÓVILES</Text>
@@ -620,6 +697,15 @@ export default function GestionMovilesScreen({ navigation }) {
                     >
                       {movil.nombre_camion?.toUpperCase()}
                     </Text>
+                    {(movil.cuartel?.codigo || movil.cuartel_id) && (
+                      <View style={[styles.statusBadge, { backgroundColor: 'rgba(56,189,248,0.14)' }]}>
+                        <Text style={[styles.statusBadgeText, { color: '#38bdf8' }]}>
+                          {movil.cuartel?.codigo ||
+                            cuarteles.find((c) => c.id === movil.cuartel_id)?.codigo ||
+                            movil.cuartel_id}
+                        </Text>
+                      </View>
+                    )}
                     <View
                       style={[
                         styles.statusBadge,

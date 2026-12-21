@@ -22,6 +22,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSync } from '../context/SyncContext';
 import SelectorBomberos from '../components/SelectorBomberos';
 import { useNotifications } from '../context/NotificationContext';
+import TacticalHeaderBar from '../components/TacticalHeaderBar';
 import { styles } from '../styles/WeeklyChecklistScreenStyles';
 import ControlFluidosScreen from './ControlFluidosScreen';
 import MantenimientoHidraulicoScreen from './MantenimientoHidraulicoScreen';
@@ -129,9 +130,13 @@ function groupDetailsBySector(detalles) {
 
 export default function WeeklyChecklistScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
-  const { user, token, logout } = useAuth();
+  const { user, token, logout, isSuperAdmin, activeCuartelId, getAuthHeaders } = useAuth();
   const { executeOfflineSafe } = useSync();
   const handleLogout = () => {
+    if (Platform.OS === 'web') {
+      logout();
+      return;
+    }
     Alert.alert(
       "Cerrar Sesión",
       "¿Estás seguro que deseas cerrar sesión?",
@@ -150,6 +155,7 @@ export default function WeeklyChecklistScreen({ navigation, route }) {
 
   const headers = {
     'Content-Type': 'application/json',
+    ...getAuthHeaders(),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 
@@ -225,12 +231,13 @@ export default function WeeklyChecklistScreen({ navigation, route }) {
   // ── Load data on mount ──────────────────────────────────────────────────
 
   useEffect(() => {
+    setCamionSeleccionado(camionId ? { id: camionId, nombre_camion: camionNombre } : null);
     loadData();
     const unsubscribe = navigation?.addListener('focus', () => {
       loadData();
     });
     return unsubscribe;
-  }, [navigation]);
+  }, [navigation, activeCuartelId]);
 
   const fetchHistorialCuartel = async () => {
     setCargandoHistorialCuartel(true);
@@ -862,6 +869,7 @@ export default function WeeklyChecklistScreen({ navigation, route }) {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            ...getAuthHeaders(),
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
           body: JSON.stringify(payload),
@@ -942,6 +950,13 @@ export default function WeeklyChecklistScreen({ navigation, route }) {
           </TouchableOpacity>
         </View>
       </View>
+
+      {isSuperAdmin && (
+        <TacticalHeaderBar
+          showSync={false}
+          onPressCuarteles={() => navigation?.navigate?.('CuartelesRed')}
+        />
+      )}
 
       <ScrollView style={styles.scrollView} contentContainerStyle={[styles.scrollContent, { paddingBottom: (insets.bottom || 0) + 120 }]} showsVerticalScrollIndicator={false}>
         {/* Header */}

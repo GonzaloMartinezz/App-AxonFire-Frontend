@@ -19,15 +19,20 @@ import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { useSync } from '../context/SyncContext';
 import { API_BASE_URL } from '../config/api';
+import TacticalHeaderBar from '../components/TacticalHeaderBar';
 import { styles } from '../styles/ControlFluidosScreenStyles';
 
 const FLUID_OPTIONS = ['OK', 'BAJO', 'CRITICO'];
 
 export default function ControlFluidosScreen({ navigation, isEmbedded = false }) {
   const insets = useSafeAreaInsets();
-  const { token, logout } = useAuth();
+  const { token, logout, activeCuartelId, getAuthHeaders, isSuperAdmin } = useAuth();
   const { executeOfflineSafe } = useSync();
   const handleLogout = () => {
+    if (Platform.OS === 'web') {
+      logout();
+      return;
+    }
     Alert.alert(
       "Cerrar Sesión",
       "¿Estás seguro que deseas cerrar sesión?",
@@ -54,14 +59,16 @@ export default function ControlFluidosScreen({ navigation, isEmbedded = false })
   const [guardando, setGuardando] = useState(false);
 
   useEffect(() => {
+    setCamionSeleccionado(null);
+    setHistorial([]);
     cargarCamiones();
-  }, []);
+  }, [activeCuartelId]);
 
   const cargarCamiones = async () => {
     setCargandoCamiones(true);
     try {
       const res = await axios.get(`${API_BASE_URL}/camiones/activos`, {
-        headers: { Authorization: `Bearer ${token}` }
+        headers: getAuthHeaders()
       });
       setCamiones(Array.isArray(res.data) ? res.data : []);
     } catch (err) {
@@ -76,7 +83,7 @@ export default function ControlFluidosScreen({ navigation, isEmbedded = false })
     setCargandoHistorial(true);
     try {
       const res = await axios.get(`${API_BASE_URL}/control_fluidos/historial/${camionId}`, {
-        headers: { Authorization: `Bearer ${token}` }
+        headers: getAuthHeaders()
       });
       setHistorial(Array.isArray(res.data) ? res.data : []);
     } catch (err) {
@@ -164,22 +171,30 @@ export default function ControlFluidosScreen({ navigation, isEmbedded = false })
         >
           {/* Header */}
           {!isEmbedded && (
-            <View style={[styles.topBar, { paddingTop: insets.top + (Platform.OS === 'android' ? 20 : 10) }]}>
-              <View style={styles.topBarLeft}>
-                <TouchableOpacity onPress={() => navigation?.goBack()} style={styles.backButton}>
-                  <MaterialCommunityIcons name="arrow-left" size={20} color="#fff" />
-                </TouchableOpacity>
-                <Text style={styles.topBarTitle}>CONTROL DE FLUIDOS</Text>
+            <>
+              <View style={[styles.topBar, { paddingTop: insets.top + (Platform.OS === 'android' ? 20 : 10) }]}>
+                <View style={styles.topBarLeft}>
+                  <TouchableOpacity onPress={() => navigation?.goBack()} style={styles.backButton}>
+                    <MaterialCommunityIcons name="arrow-left" size={20} color="#fff" />
+                  </TouchableOpacity>
+                  <Text style={styles.topBarTitle}>CONTROL DE FLUIDOS</Text>
+                </View>
+                <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                  <TouchableOpacity onPress={() => navigation?.goBack()}>
+                    <MaterialCommunityIcons name="close" size={24} color="#94a3b8" />
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={handleLogout}>
+                    <MaterialCommunityIcons name="logout" size={20} color="#e11d48" />
+                  </TouchableOpacity>
+                </View>
               </View>
-              <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                <TouchableOpacity onPress={() => navigation?.goBack()}>
-                  <MaterialCommunityIcons name="close" size={24} color="#94a3b8" />
-                </TouchableOpacity>
-                <TouchableOpacity onPress={handleLogout}>
-                  <MaterialCommunityIcons name="logout" size={20} color="#e11d48" />
-                </TouchableOpacity>
-              </View>
-            </View>
+              {isSuperAdmin && (
+                <TacticalHeaderBar
+                  showSync={false}
+                  onPressCuarteles={() => navigation?.navigate?.('CuartelesRed')}
+                />
+              )}
+            </>
           )}
 
           {cargandoCamiones ? (
