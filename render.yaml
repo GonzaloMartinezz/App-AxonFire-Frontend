@@ -6,7 +6,7 @@ services:
     staticPublishPath: dist
     envVars:
       - key: EXPO_PUBLIC_API_BASE_URL
-        value: https://axon-fire-back.onrender.com
+        value: https://axon-fire-back-0adc.onrender.com
     routes:
       - type: rewrite
         source: /*
